@@ -1,5 +1,5 @@
 use islandwars_sim::snapshot::RenderSnapshot;
-use js_sys::{Float32Array, Function, Object, Reflect, Uint32Array, Uint8Array};
+use js_sys::{Float32Array, Function, Object, Reflect, Uint8Array, Uint32Array};
 use wasm_bindgen::prelude::*;
 
 fn renderer_obj() -> Option<JsValue> {
@@ -26,7 +26,7 @@ pub fn init_renderer(canvas_id: &str) {
     }
 }
 
-pub fn init_terrain(w: usize, h: usize, heights: &[f32], biomes: &[u8]) {
+pub fn init_terrain(w: usize, h: usize, heights: &[f32], biomes: &[u8], monuments: &[f32]) {
     let Some(r) = renderer_obj() else { return };
     let Ok(f) = Reflect::get(&r, &JsValue::from_str("initTerrain")) else {
         return;
@@ -37,11 +37,13 @@ pub fn init_terrain(w: usize, h: usize, heights: &[f32], biomes: &[u8]) {
 
     let h_arr = Float32Array::from(heights);
     let b_arr = Uint8Array::from(biomes);
-    let args = js_sys::Array::of4(
+    let m_arr = Float32Array::from(monuments);
+    let args = js_sys::Array::of5(
         &JsValue::from_f64(w as f64),
         &JsValue::from_f64(h as f64),
         &h_arr.into(),
         &b_arr.into(),
+        &m_arr.into(),
     );
     let _ = func.apply(&r, &args);
 }
@@ -62,6 +64,7 @@ pub fn sync_frame(snap: &RenderSnapshot, selected_ids: &[u32]) {
     args.push(&Float32Array::from(snap.loot_bags.as_slice()).into());
     args.push(&Float32Array::from(snap.projectiles.as_slice()).into());
     args.push(&Float32Array::from(snap.territories.as_slice()).into());
+    args.push(&Float32Array::from(snap.rad_zones.as_slice()).into());
     args.push(&Float32Array::from(snap.fx_events.as_slice()).into());
     args.push(&Uint32Array::from(selected_ids).into());
     args.push(&JsValue::from_f64(snap.time_of_day as f64));
@@ -85,7 +88,11 @@ pub fn focus_camera(x: f32, z: f32) {
     let Some(r) = renderer_obj() else { return };
     if let Ok(f) = Reflect::get(&r, &JsValue::from_str("focusCamera")) {
         if let Some(func) = f.dyn_ref::<Function>() {
-            let _ = func.call2(&r, &JsValue::from_f64(x as f64), &JsValue::from_f64(z as f64));
+            let _ = func.call2(
+                &r,
+                &JsValue::from_f64(x as f64),
+                &JsValue::from_f64(z as f64),
+            );
         }
     }
 }
@@ -107,7 +114,11 @@ pub fn set_renderer_callbacks(
     };
 
     let cbs = Object::new();
-    let _ = Reflect::set(&cbs, &JsValue::from_str("onBoxSelect"), on_box_select.as_ref());
+    let _ = Reflect::set(
+        &cbs,
+        &JsValue::from_str("onBoxSelect"),
+        on_box_select.as_ref(),
+    );
     let _ = Reflect::set(
         &cbs,
         &JsValue::from_str("onSingleSelect"),

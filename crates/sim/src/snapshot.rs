@@ -1,17 +1,18 @@
 use serde::{Deserialize, Serialize};
 
 use crate::types::{
-    BaseStage, BuildingKind, BuildingTier, EntityId, FactionId, GameEvent, MatchOutcome,
-    ResourceBundle, UnitRole, Vec2, WeaponKind,
+    BaseStage, BuildingKind, BuildingTier, ClanPerk, EntityId, FactionId, GameEvent, MatchOutcome,
+    ResourceBundle, UnitKind, UnitRole, Vec2, WeaponKind, WipeMutator,
 };
 
-pub const UNIT_STRIDE: usize = 12;
+pub const UNIT_STRIDE: usize = 13;
 pub const BUILDING_STRIDE: usize = 10;
 pub const NODE_STRIDE: usize = 7;
 pub const LOOT_STRIDE: usize = 6;
 pub const PROJ_STRIDE: usize = 7;
 pub const TERRITORY_STRIDE: usize = 5;
 pub const FX_STRIDE: usize = 6;
+pub const RAD_STRIDE: usize = 4;
 
 #[derive(Clone, Debug, Default)]
 pub struct RenderSnapshot {
@@ -21,6 +22,7 @@ pub struct RenderSnapshot {
     pub loot_bags: Vec<f32>,
     pub projectiles: Vec<f32>,
     pub territories: Vec<f32>,
+    pub rad_zones: Vec<f32>,
     pub fx_events: Vec<f32>,
     pub time_of_day: f32,
 }
@@ -28,6 +30,7 @@ pub struct RenderSnapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UnitSummary {
     pub id: EntityId,
+    pub kind: UnitKind,
     pub name: String,
     pub pos: Vec2,
     pub hp: f32,
@@ -76,6 +79,7 @@ pub struct HudSnapshot {
     pub match_seconds: u32,
     pub time_of_day: f32,
     pub next_airdrop_secs: u32,
+    pub mutator: WipeMutator,
     pub outcome: MatchOutcome,
     pub player_resources: ResourceBundle,
     pub player_pop: usize,
@@ -90,6 +94,11 @@ pub struct HudSnapshot {
     pub player_main_base_stage: Option<String>,
     pub player_next_base_label: Option<String>,
     pub player_next_base_cost: Option<ResourceBundle>,
+    pub player_perks: Vec<ClanPerk>,
+    pub pending_perk_choices: Vec<ClanPerk>,
+    pub perk_xp: u32,
+    pub next_perk_xp: u32,
+    pub patrol_heli_active: bool,
     pub clan_roster: Vec<UnitSummary>,
     pub selected_units: Vec<UnitSummary>,
     pub selected_building: Option<BuildingSummary>,
@@ -100,4 +109,7 @@ pub struct HudSnapshot {
     pub minimap_territories: Vec<(f32, f32, f32, u8)>,
     pub minimap_pings: Vec<(f32, f32, u8, f32)>,
     pub minimap_airdrops: Vec<(f32, f32)>,
+    pub minimap_monuments: Vec<(f32, f32, u8)>,
+    pub minimap_rad_zones: Vec<(f32, f32, f32)>,
+    pub minimap_bosses: Vec<(f32, f32, u8)>,
 }

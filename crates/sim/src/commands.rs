@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::types::{BuildingKind, EntityId, ResourceKind, UnitRole, Vec2, WeaponKind};
+use crate::types::{
+    BuildingKind, ClanPerk, EntityId, ResourceKind, UnitKind, UnitRole, Vec2, WeaponKind,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PlayerCommand {
@@ -48,6 +50,12 @@ pub enum PlayerCommand {
     },
     CraftSatchel {
         unit_ids: Vec<EntityId>,
+    },
+    BuildVehicle {
+        kind: UnitKind,
+    },
+    ChoosePerk {
+        perk: ClanPerk,
     },
     ToggleAutoExpand,
 }

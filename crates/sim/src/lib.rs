@@ -7,24 +7,23 @@ pub mod types;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use crate::commands::PlayerCommand;
 use crate::map::{IslandMap, MAP_GRID, WORLD_SIZE};
-use crate::snapshot::{
-    BuildingSummary, FactionHudInfo, HudSnapshot, RenderSnapshot, UnitSummary,
-};
+use crate::snapshot::{BuildingSummary, FactionHudInfo, HudSnapshot, RenderSnapshot, UnitSummary};
 use crate::types::*;
 
 const UNIT_NAMES: &[&str] = &[
-    "Vex", "Koda", "Rusk", "Mina", "Tark", "Bram", "Sera", "Juno",
-    "Dax", "Kira", "Orin", "Nyx", "Cade", "Zara", "Flint", "Echo",
-    "Rook", "Vane", "Skye", "Grit", "Bolt", "Ash", "Pike", "Wren",
+    "Vex", "Koda", "Rusk", "Mina", "Tark", "Bram", "Sera", "Juno", "Dax", "Kira", "Orin", "Nyx",
+    "Cade", "Zara", "Flint", "Echo", "Rook", "Vane", "Skye", "Grit", "Bolt", "Ash", "Pike", "Wren",
 ];
 
 pub struct SimWorld {
     pub seed: u64,
+    pub mutator: WipeMutator,
     pub tick: u64,
     pub rng: ChaCha8Rng,
     pub map: IslandMap,
@@ -36,70 +35,122 @@ pub struct SimWorld {
     pub nodes: Vec<ResourceNode>,
     pub loot_bags: Vec<LootBag>,
     pub projectiles: Vec<Projectile>,
+    pub rad_zones: Vec<RadiationZone>,
     pub pings: Vec<SoundPing>,
     pub fx_queue: Vec<FxEvent>,
     pub events: Vec<GameEvent>,
     pub blocked_grid: Vec<bool>,
     pub blocked_dirty: bool,
     pub next_airdrop_tick: u64,
+    pub next_heli_tick: u64,
+    pub next_chaos_tick: u64,
+    pub next_oil_rig_tick: u64,
     pub outcome: MatchOutcome,
 }
 
 impl SimWorld {
     pub fn new(seed: u64) -> Self {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let (map, nodes, next_id) = IslandMap::generate(&mut rng);
+        let all = WipeMutator::all();
+        let mutator = all[rng.gen_range(0..all.len())];
+        Self::new_with_mutator(seed, mutator)
+    }
 
-        let factions = vec![
-            FactionState {
-                id: PLAYER_FACTION,
-                name: "Your Clan".to_string(),
-                resources: ResourceBundle::new(140, 50, 0, 0),
-                personality: None,
-                auto_expand: true,
-                kills: 0,
-                deaths: 0,
-                buildings_razed: 0,
-                eliminated: false,
-                upkeep_ok: true,
-                tc_alert_cd: 0,
-                ai_raid_timer: 0,
-                ai_started_tc: false,
-            },
-            FactionState {
-                id: RED_RAIDERS_FACTION,
-                name: "Red Raiders".to_string(),
-                resources: ResourceBundle::new(150, 60, 0, 0),
-                personality: Some(AiPersonality::AggressiveRaider),
-                auto_expand: true,
-                kills: 0,
-                deaths: 0,
-                buildings_razed: 0,
-                eliminated: false,
-                upkeep_ok: true,
-                tc_alert_cd: 0,
-                ai_raid_timer: 1400,
-                ai_started_tc: false,
-            },
-            FactionState {
-                id: IRON_SYNDICATE_FACTION,
-                name: "Iron Syndicate".to_string(),
-                resources: ResourceBundle::new(150, 80, 0, 0),
-                personality: Some(AiPersonality::FortressBuilder),
-                auto_expand: true,
-                kills: 0,
-                deaths: 0,
-                buildings_razed: 0,
-                eliminated: false,
-                upkeep_ok: true,
-                tc_alert_cd: 0,
-                ai_raid_timer: 2000,
-                ai_started_tc: false,
-            },
+    pub fn new_with_mutator(seed: u64, mutator: WipeMutator) -> Self {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let (map, nodes, next_id) = IslandMap::generate(&mut rng, mutator);
+
+        let start_res = if mutator == WipeMutator::RichIsland {
+            ResourceBundle::new(190, 120, 60, 25)
+        } else if mutator == WipeMutator::SkyWarfare {
+            ResourceBundle::new(160, 80, 70, 20)
+        } else {
+            ResourceBundle::new(140, 50, 0, 0)
+        };
+
+        // Pick 3 of 4 distinct AI clan archetypes for replayability!
+        let mut rival_pool = vec![
+            (
+                RED_RAIDERS_FACTION,
+                "Red Raiders",
+                AiPersonality::AggressiveRaider,
+                1300_u32,
+            ),
+            (
+                IRON_SYNDICATE_FACTION,
+                "Iron Syndicate",
+                AiPersonality::FortressBuilder,
+                1900_u32,
+            ),
+            (
+                SKY_PIRATES_FACTION,
+                "Sky Pirates",
+                AiPersonality::SkyPirate,
+                1600_u32,
+            ),
+            (
+                GRUB_SWARM_FACTION,
+                "Grub Swarm",
+                AiPersonality::GrubSwarm,
+                1050_u32,
+            ),
         ];
+        rival_pool.shuffle(&mut rng);
+        rival_pool.truncate(3);
 
+        let mut factions = vec![FactionState {
+            id: PLAYER_FACTION,
+            name: "Your Clan".to_string(),
+            resources: start_res,
+            personality: None,
+            auto_expand: true,
+            perks: Vec::new(),
+            pending_perk_choices: Vec::new(),
+            perk_xp: 0,
+            next_perk_xp: 120,
+            kills: 0,
+            deaths: 0,
+            buildings_razed: 0,
+            eliminated: false,
+            upkeep_ok: true,
+            tc_alert_cd: 0,
+            ai_raid_timer: 0,
+            ai_fob_built: false,
+            ai_started_tc: false,
+        }];
+
+        for (fid, name, pers, raid_t) in rival_pool {
+            factions.push(FactionState {
+                id: fid,
+                name: name.to_string(),
+                resources: ResourceBundle::new(
+                    start_res.wood + 20,
+                    start_res.stone + 20,
+                    start_res.metal,
+                    start_res.scrap,
+                ),
+                personality: Some(pers),
+                auto_expand: true,
+                perks: Vec::new(),
+                pending_perk_choices: Vec::new(),
+                perk_xp: 0,
+                next_perk_xp: 9999,
+                kills: 0,
+                deaths: 0,
+                buildings_razed: 0,
+                eliminated: false,
+                upkeep_ok: true,
+                tc_alert_cd: 0,
+                ai_raid_timer: raid_t,
+                ai_fob_built: false,
+                ai_started_tc: false,
+            });
+        }
+
+        let chaos_div = mutator.chaos_speed_mult();
         let mut world = Self {
             seed,
+            mutator,
             tick: 0,
             rng,
             map,
@@ -111,24 +162,86 @@ impl SimWorld {
             nodes,
             loot_bags: Vec::new(),
             projectiles: Vec::new(),
+            rad_zones: Vec::new(),
             pings: Vec::new(),
             fx_queue: Vec::new(),
             events: Vec::new(),
             blocked_grid: vec![false; MAP_GRID * MAP_GRID],
             blocked_dirty: true,
-            next_airdrop_tick: 1100,
+            next_airdrop_tick: (1000.0 / chaos_div) as u64,
+            next_heli_tick: (2100.0 / chaos_div) as u64,
+            next_chaos_tick: (850.0 / chaos_div) as u64,
+            next_oil_rig_tick: (1400.0 / chaos_div) as u64,
             outcome: MatchOutcome::Ongoing,
         };
 
+        // Spawn starter solo survivor for Player and each of the 3 chosen rival clans
         let spawns = world.map.spawn_points.clone();
-        for (i, sp) in spawns.iter().enumerate() {
-            let faction = FactionId(i as u8);
-            world.spawn_unit(faction, *sp, WeaponKind::Rock, UnitRole::Idle);
+        let f_ids: Vec<FactionId> = world.factions.iter().map(|f| f.id).collect();
+        for (i, fid) in f_ids.into_iter().enumerate() {
+            let sp = spawns[i % spawns.len()];
+            world.spawn_unit(fid, sp, WeaponKind::Rock, UnitRole::Idle);
         }
 
+        // Spawn Bradley APC patrolling Launch Site!
+        if let Some(launch_pos) = world.map.monument_pos(MonumentKind::LaunchSite) {
+            let bpos = Vec2::new(launch_pos.x + 8.0, launch_pos.y);
+            world.spawn_unit_of_kind(
+                BOSS_FACTION,
+                UnitKind::BradleyApc,
+                bpos,
+                WeaponKind::AssaultRifle,
+                UnitRole::Roamer,
+                Some("Bradley APC".into()),
+                None,
+            );
+        }
+
+        // Spawn territorial Grizzly Bears in wild forests/highlands
+        let bear_count = if mutator == WipeMutator::BloodMoon {
+            5
+        } else {
+            3
+        };
+        let mut spawned_bears = 0;
+        for _ in 0..80 {
+            if spawned_bears >= bear_count {
+                break;
+            }
+            let p = Vec2::new(
+                world.rng.gen_range(35.0..(WORLD_SIZE - 35.0)),
+                world.rng.gen_range(35.0..(WORLD_SIZE - 35.0)),
+            );
+            if world.map.is_walkable_world(p)
+                && spawns.iter().all(|sp| sp.dist(p) > 26.0)
+                && world.map.monuments.iter().all(|m| m.pos.dist(p) > 16.0)
+            {
+                world.spawn_unit_of_kind(
+                    WILDLIFE_FACTION,
+                    UnitKind::Bear,
+                    p,
+                    WeaponKind::Rock,
+                    UnitRole::Roamer,
+                    Some("Grizzly Bear".into()),
+                    None,
+                );
+                spawned_bears += 1;
+            }
+        }
+
+        let rival_names: Vec<String> = world
+            .factions
+            .iter()
+            .filter(|f| f.id != PLAYER_FACTION)
+            .map(|f| f.name.clone())
+            .collect();
         world.push_event(
             EventSeverity::Info,
-            "Wipe Day! Drop a starter Base (B) — it will auto-evolve from Wood 2x1 up to a Compound!".into(),
+            format!(
+                "WIPE MUTATOR: {}! Rivals: {}. Drop a Base (B) & dominate!",
+                mutator.label(),
+                rival_names.join(", ")
+            ),
             Some(spawns[0]),
         );
 
@@ -148,17 +261,56 @@ impl SimWorld {
         weapon: WeaponKind,
         role: UnitRole,
     ) -> EntityId {
+        self.spawn_unit_of_kind(faction, UnitKind::Survivor, pos, weapon, role, None, None)
+    }
+
+    pub fn spawn_unit_of_kind(
+        &mut self,
+        faction: FactionId,
+        kind: UnitKind,
+        pos: Vec2,
+        weapon: WeaponKind,
+        role: UnitRole,
+        custom_name: Option<String>,
+        ttl_ticks: Option<u32>,
+    ) -> EntityId {
         let id = self.alloc_id();
-        let name_idx = (id.0 as usize) % UNIT_NAMES.len();
-        let name = format!("{}", UNIT_NAMES[name_idx]);
+        let name = custom_name.unwrap_or_else(|| {
+            if kind == UnitKind::Survivor {
+                UNIT_NAMES[(id.0 as usize) % UNIT_NAMES.len()].to_string()
+            } else {
+                kind.label().to_string()
+            }
+        });
+
+        let has_ace = self.faction_has_perk(faction, ClanPerk::AcePilots);
+        let has_jack = self.faction_has_perk(faction, ClanPerk::JackhammerEconomy);
+        let has_counter = self.faction_has_perk(faction, ClanPerk::CounterRaider);
+
+        let mut hp = kind.base_hp();
+        let mut spd = kind.base_speed();
+        if kind.is_vehicle() && has_ace {
+            hp *= 1.4;
+            spd *= 1.35;
+        }
+        if kind == UnitKind::Survivor && has_counter {
+            spd *= 1.25;
+        }
+        let carry_cap = if kind == UnitKind::Survivor {
+            if has_jack { 80 } else { 50 }
+        } else {
+            100
+        };
+
         let unit = Unit {
             id,
             faction,
+            kind,
             name,
             pos,
             yaw: self.rng.gen_range(0.0..std::f32::consts::TAU),
-            hp: 100.0,
-            max_hp: 100.0,
+            hp,
+            max_hp: hp,
             weapon,
             has_armor: false,
             satchels: 0,
@@ -167,15 +319,63 @@ impl SimWorld {
             order: UnitOrder::None,
             path: Vec::new(),
             carry: ResourceBundle::ZERO,
-            carry_cap: 50,
+            carry_cap,
             attack_cd: 0,
             gather_cd: 0,
             repath_cd: 0,
             swing_timer: 0.0,
-            move_speed: 6.2,
+            move_speed: spd,
+            ttl_ticks,
         };
         self.units.push(unit);
         id
+    }
+
+    pub fn faction_has_perk(&self, faction: FactionId, perk: ClanPerk) -> bool {
+        self.faction_state(faction)
+            .map(|f| f.has_perk(perk))
+            .unwrap_or(false)
+    }
+
+    pub fn grant_xp(&mut self, faction: FactionId, xp: u32) {
+        if faction != PLAYER_FACTION {
+            return;
+        }
+        let should_roll = if let Some(pf) = self.faction_state_mut(PLAYER_FACTION) {
+            pf.perk_xp += xp;
+            pf.perk_xp >= pf.next_perk_xp
+                && pf.pending_perk_choices.is_empty()
+                && pf.perks.len() < ClanPerk::all().len()
+        } else {
+            false
+        };
+
+        if should_roll {
+            let owned = self.faction_state(PLAYER_FACTION).unwrap().perks.clone();
+            let mut avail: Vec<ClanPerk> = ClanPerk::all()
+                .iter()
+                .copied()
+                .filter(|p| !owned.contains(p))
+                .collect();
+            avail.shuffle(&mut self.rng);
+            avail.truncate(3);
+
+            if !avail.is_empty() {
+                if let Some(pf) = self.faction_state_mut(PLAYER_FACTION) {
+                    pf.pending_perk_choices = avail;
+                }
+                let fx_pos = self
+                    .nearest_friendly_base(PLAYER_FACTION, self.map.monument_center)
+                    .map(|(_, p)| p)
+                    .unwrap_or(self.map.monument_center);
+                self.push_fx(FxKind::PerkUnlock, fx_pos, 0, 0);
+                self.push_event(
+                    EventSeverity::Good,
+                    "CLAN DOCTRINE READY! Choose 1 of 3 powerful perks!".into(),
+                    None,
+                );
+            }
+        }
     }
 
     pub fn push_event(&mut self, severity: EventSeverity, text: String, pos: Option<Vec2>) {
@@ -257,7 +457,11 @@ impl SimWorld {
         tier
     }
 
-    pub fn nearest_friendly_base(&self, faction: FactionId, from: Vec2) -> Option<(EntityId, Vec2)> {
+    pub fn nearest_friendly_base(
+        &self,
+        faction: FactionId,
+        from: Vec2,
+    ) -> Option<(EntityId, Vec2)> {
         self.buildings
             .iter()
             .filter(|b| b.faction == faction && b.kind == BuildingKind::Base)
@@ -283,7 +487,10 @@ impl SimWorld {
                     for dx in -r..=r {
                         let nx = gx as isize + dx;
                         let nz = gz as isize + dz;
-                        if nx >= 0 && nz >= 0 && (nx as usize) < MAP_GRID && (nz as usize) < MAP_GRID
+                        if nx >= 0
+                            && nz >= 0
+                            && (nx as usize) < MAP_GRID
+                            && (nz as usize) < MAP_GRID
                         {
                             let cell_center = IslandMap::grid_to_world(nx as usize, nz as usize);
                             if cell_center.dist(b.pos) <= b.kind.footprint_radius() + 0.3 {
@@ -307,7 +514,6 @@ impl SimWorld {
                 return false;
             }
         }
-        // Cannot build inside an enemy Base's build radius
         for b in &self.buildings {
             if b.kind == BuildingKind::Base && b.faction != faction {
                 if b.pos.dist(pos) < TC_TERRITORY_RADIUS + rad {
@@ -351,14 +557,14 @@ impl SimWorld {
                 for (idx, uid) in unit_ids.into_iter().enumerate() {
                     let offset = if count > 1 {
                         let angle = (idx as f32 / count as f32) * std::f32::consts::TAU;
-                        let ring = 1.6 + ((idx / 6) as f32) * 1.8;
+                        let ring = 1.8 + ((idx / 6) as f32) * 2.0;
                         Vec2::new(angle.cos() * ring, angle.sin() * ring)
                     } else {
                         Vec2::ZERO
                     };
                     let dest = Vec2::new(
-                        (target.x + offset.x).clamp(4.0, WORLD_SIZE - 4.0),
-                        (target.y + offset.y).clamp(4.0, WORLD_SIZE - 4.0),
+                        (target.x + offset.x).clamp(6.0, WORLD_SIZE - 6.0),
+                        (target.y + offset.y).clamp(6.0, WORLD_SIZE - 6.0),
                     );
                     if let Some(u_idx) = self
                         .units
@@ -366,7 +572,10 @@ impl SimWorld {
                         .position(|u| u.id == uid && u.faction == faction)
                     {
                         let start = self.units[u_idx].pos;
-                        let path = self.map.find_path(start, dest, &self.blocked_grid);
+                        let domain = self.units[u_idx].kind.domain();
+                        let path =
+                            self.map
+                                .find_path_domain(start, dest, &self.blocked_grid, domain);
                         let u = &mut self.units[u_idx];
                         u.order = if attack_move {
                             UnitOrder::AttackMove(dest)
@@ -388,11 +597,9 @@ impl SimWorld {
                 let nkind = node.kind;
                 let mut issued = false;
                 for uid in unit_ids {
-                    if let Some(u_idx) = self
-                        .units
-                        .iter()
-                        .position(|u| u.id == uid && u.faction == faction)
-                    {
+                    if let Some(u_idx) = self.units.iter().position(|u| {
+                        u.id == uid && u.faction == faction && u.kind == UnitKind::Survivor
+                    }) {
                         let start = self.units[u_idx].pos;
                         let path = self.map.find_path(start, npos, &self.blocked_grid);
                         let u = &mut self.units[u_idx];
@@ -431,7 +638,10 @@ impl SimWorld {
                         .position(|u| u.id == uid && u.faction == faction)
                     {
                         let start = self.units[u_idx].pos;
-                        let path = self.map.find_path(start, tpos, &self.blocked_grid);
+                        let domain = self.units[u_idx].kind.domain();
+                        let path =
+                            self.map
+                                .find_path_domain(start, tpos, &self.blocked_grid, domain);
                         let u = &mut self.units[u_idx];
                         u.order = UnitOrder::AttackEntity(target_id);
                         u.path = path;
@@ -454,7 +664,10 @@ impl SimWorld {
                         .position(|u| u.id == uid && u.faction == faction)
                     {
                         let start = self.units[u_idx].pos;
-                        let path = self.map.find_path(start, bpos, &self.blocked_grid);
+                        let domain = self.units[u_idx].kind.domain();
+                        let path =
+                            self.map
+                                .find_path_domain(start, bpos, &self.blocked_grid, domain);
                         let u = &mut self.units[u_idx];
                         u.order = UnitOrder::LootBag(bag_id);
                         u.path = path;
@@ -470,11 +683,9 @@ impl SimWorld {
             } => {
                 let mut changed = false;
                 for uid in unit_ids {
-                    if let Some(u) = self
-                        .units
-                        .iter_mut()
-                        .find(|u| u.id == uid && u.faction == faction)
-                    {
+                    if let Some(u) = self.units.iter_mut().find(|u| {
+                        u.id == uid && u.faction == faction && u.kind == UnitKind::Survivor
+                    }) {
                         u.role = role;
                         if preferred_resource.is_some() {
                             u.preferred_resource = preferred_resource;
@@ -493,6 +704,9 @@ impl SimWorld {
                     return false;
                 }
                 if kind == BuildingKind::WorkbenchT2 && self.faction_wb_tier(faction) < 1 {
+                    return false;
+                }
+                if kind == BuildingKind::SamSite && self.faction_wb_tier(faction) < 1 {
                     return false;
                 }
                 let cost = kind.cost();
@@ -526,17 +740,24 @@ impl SimWorld {
                 if faction == PLAYER_FACTION {
                     let msg = match kind {
                         BuildingKind::Base => {
-                            "Wood 2x1 Base placed! Gather resources to auto-evolve into a Compound.".to_string()
+                            "Wood 2x1 Base placed! Gather resources to auto-evolve into a Compound."
+                                .to_string()
                         }
                         BuildingKind::WorkbenchT1 => {
-                            "Workbench T1 online! Revolvers, Armor & Satchels unlocked.".to_string()
+                            "Workbench T1 online! Guns, Boats, Cars, Balloons & SAM Sites unlocked!"
+                                .to_string()
                         }
                         BuildingKind::WorkbenchT2 => {
-                            "Workbench T2 online! SAR & AK-47 unlocked!".to_string()
+                            "Workbench T2 online! SAR, AK-47 & Minicopters unlocked!".to_string()
+                        }
+                        BuildingKind::SamSite => {
+                            "SAM Site armed! Ready to shoot down enemy aircraft & Patrol Heli!"
+                                .to_string()
                         }
                         _ => format!("Built {}.", kind.label()),
                     };
                     self.push_event(EventSeverity::Good, msg, Some(pos));
+                    self.grant_xp(PLAYER_FACTION, 20);
                 }
                 true
             }
@@ -578,6 +799,7 @@ impl SimWorld {
                             format!("Base evolved to {}!", next_stage.label()),
                             Some(pos),
                         );
+                        self.grant_xp(PLAYER_FACTION, 45);
                     }
                     true
                 } else {
@@ -711,6 +933,101 @@ impl SimWorld {
                 }
                 true
             }
+            PlayerCommand::BuildVehicle { kind } => {
+                if !kind.is_vehicle() {
+                    return false;
+                }
+                if self.faction_pop(faction) >= self.faction_pop_cap(faction) {
+                    return false;
+                }
+                if self.faction_wb_tier(faction) < kind.required_wb_tier() {
+                    return false;
+                }
+                let Some((_, base_pos)) =
+                    self.nearest_friendly_base(faction, self.map.monument_center)
+                else {
+                    return false;
+                };
+                let cost = kind.craft_cost(self.mutator);
+                let Some(fs) = self.faction_state_mut(faction) else {
+                    return false;
+                };
+                if !fs.resources.subtract(&cost) {
+                    return false;
+                }
+
+                let spawn_pos = if kind == UnitKind::Gunboat {
+                    self.map.find_nearest_water(base_pos)
+                } else {
+                    let ang = self.rng.gen_range(0.0..std::f32::consts::TAU);
+                    Vec2::new(
+                        (base_pos.x + ang.cos() * 6.5).clamp(8.0, WORLD_SIZE - 8.0),
+                        (base_pos.y + ang.sin() * 6.5).clamp(8.0, WORLD_SIZE - 8.0),
+                    )
+                };
+
+                self.spawn_unit_of_kind(
+                    faction,
+                    kind,
+                    spawn_pos,
+                    WeaponKind::SemiAutoRifle,
+                    UnitRole::Roamer,
+                    None,
+                    None,
+                );
+                self.push_fx(FxKind::Upgrade, spawn_pos, 0, faction.0);
+                if faction == PLAYER_FACTION {
+                    self.push_event(
+                        EventSeverity::Good,
+                        format!("{} deployed & ready for battle!", kind.label()),
+                        Some(spawn_pos),
+                    );
+                    self.grant_xp(PLAYER_FACTION, 35);
+                }
+                true
+            }
+            PlayerCommand::ChoosePerk { perk } => {
+                let valid = self
+                    .faction_state(faction)
+                    .map(|f| f.pending_perk_choices.contains(&perk))
+                    .unwrap_or(false);
+                if !valid {
+                    return false;
+                }
+                if let Some(fs) = self.faction_state_mut(faction) {
+                    fs.perks.push(perk);
+                    fs.pending_perk_choices.clear();
+                    fs.next_perk_xp = fs.perk_xp + 160 + (fs.perks.len() as u32) * 70;
+                }
+
+                // Apply immediate retroactive perk buffs to existing clan units
+                for u in &mut self.units {
+                    if u.faction != faction {
+                        continue;
+                    }
+                    match perk {
+                        ClanPerk::JackhammerEconomy if u.kind == UnitKind::Survivor => {
+                            u.carry_cap = 80;
+                        }
+                        ClanPerk::AcePilots if u.kind.is_vehicle() => {
+                            u.max_hp = u.kind.base_hp() * 1.4;
+                            u.hp = (u.hp * 1.4).min(u.max_hp);
+                            u.move_speed = u.kind.base_speed() * 1.35;
+                        }
+                        ClanPerk::CounterRaider if u.kind == UnitKind::Survivor => {
+                            u.move_speed = u.kind.base_speed() * 1.25;
+                        }
+                        _ => {}
+                    }
+                }
+
+                self.push_event(
+                    EventSeverity::Good,
+                    format!("DOCTRINE ACTIVE: {} — {}", perk.label(), perk.description()),
+                    None,
+                );
+                true
+            }
             PlayerCommand::CraftWeapon { unit_ids, weapon } => {
                 if self.faction_wb_tier(faction) < weapon.required_wb_tier() {
                     return false;
@@ -718,11 +1035,9 @@ impl SimWorld {
                 let cost = weapon.craft_cost();
                 let mut crafted_any = false;
                 for uid in unit_ids {
-                    let Some(u_idx) = self
-                        .units
-                        .iter()
-                        .position(|u| u.id == uid && u.faction == faction)
-                    else {
+                    let Some(u_idx) = self.units.iter().position(|u| {
+                        u.id == uid && u.faction == faction && u.kind == UnitKind::Survivor
+                    }) else {
                         continue;
                     };
                     if self.units[u_idx].weapon >= weapon {
@@ -754,11 +1069,9 @@ impl SimWorld {
                 }
                 let mut crafted_any = false;
                 for uid in unit_ids {
-                    let Some(u_idx) = self
-                        .units
-                        .iter()
-                        .position(|u| u.id == uid && u.faction == faction)
-                    else {
+                    let Some(u_idx) = self.units.iter().position(|u| {
+                        u.id == uid && u.faction == faction && u.kind == UnitKind::Survivor
+                    }) else {
                         continue;
                     };
                     if self.units[u_idx].has_armor {
@@ -779,7 +1092,11 @@ impl SimWorld {
                     crafted_any = true;
                 }
                 if crafted_any && faction == PLAYER_FACTION {
-                    self.push_event(EventSeverity::Good, "Equipped Road Sign Armor!".into(), None);
+                    self.push_event(
+                        EventSeverity::Good,
+                        "Equipped Road Sign Armor!".into(),
+                        None,
+                    );
                 }
                 crafted_any
             }
@@ -789,11 +1106,9 @@ impl SimWorld {
                 }
                 let mut crafted_any = false;
                 for uid in unit_ids {
-                    let Some(u_idx) = self
-                        .units
-                        .iter()
-                        .position(|u| u.id == uid && u.faction == faction)
-                    else {
+                    let Some(u_idx) = self.units.iter().position(|u| {
+                        u.id == uid && u.faction == faction && u.kind == UnitKind::Survivor
+                    }) else {
                         continue;
                     };
                     if self.units[u_idx].satchels >= 4 {
@@ -811,9 +1126,14 @@ impl SimWorld {
                     crafted_any = true;
                 }
                 if crafted_any && faction == PLAYER_FACTION {
+                    let item = if self.faction_has_perk(PLAYER_FACTION, ClanPerk::C4Mastery) {
+                        "Timed C4"
+                    } else {
+                        "Satchel Charge"
+                    };
                     self.push_event(
                         EventSeverity::Good,
-                        "Crafted Satchel Charge! Attack enemy bases to breach.".into(),
+                        format!("Crafted {}! Attack enemy bases to breach.", item),
                         None,
                     );
                 }
@@ -858,7 +1178,12 @@ impl SimWorld {
     }
 
     pub fn time_of_day(&self) -> f32 {
-        ((self.tick as f32 / 4800.0) + 0.30) % 1.0
+        let cycle = if self.mutator == WipeMutator::BloodMoon {
+            3200.0
+        } else {
+            4800.0
+        };
+        ((self.tick as f32 / cycle) + 0.30) % 1.0
     }
 
     pub fn drain_render_snapshot(&mut self) -> RenderSnapshot {
@@ -869,12 +1194,18 @@ impl SimWorld {
             loot_bags: Vec::with_capacity(self.loot_bags.len() * snapshot::LOOT_STRIDE),
             projectiles: Vec::with_capacity(self.projectiles.len() * snapshot::PROJ_STRIDE),
             territories: Vec::with_capacity(8 * snapshot::TERRITORY_STRIDE),
+            rad_zones: Vec::with_capacity(self.rad_zones.len() * snapshot::RAD_STRIDE),
             fx_events: Vec::with_capacity(self.fx_queue.len() * snapshot::FX_STRIDE),
             time_of_day: self.time_of_day(),
         };
 
         for u in &self.units {
-            let y3d = self.map.elevation_3d(u.pos);
+            let ground_y = if u.kind == UnitKind::Gunboat {
+                0.25
+            } else {
+                self.map.elevation_3d(u.pos)
+            };
+            let y3d = ground_y + u.kind.hover_altitude();
             snap.units.extend_from_slice(&[
                 u.id.0 as f32,
                 u.faction.0 as f32,
@@ -888,6 +1219,7 @@ impl SimWorld {
                 if u.has_armor { 1.0 } else { 0.0 },
                 (u.carry.total() as f32 / u.carry_cap.max(1) as f32).clamp(0.0, 1.0),
                 u.swing_timer,
+                u.kind.code(),
             ]);
         }
 
@@ -933,7 +1265,11 @@ impl SimWorld {
         }
 
         for bag in &self.loot_bags {
-            let y3d = self.map.elevation_3d(bag.pos);
+            let y3d = if self.map.is_water_world(bag.pos) {
+                3.6 // sits on Offshore Oil Rig deck!
+            } else {
+                self.map.elevation_3d(bag.pos)
+            };
             snap.loot_bags.extend_from_slice(&[
                 bag.id.0 as f32,
                 bag.pos.x,
@@ -945,7 +1281,7 @@ impl SimWorld {
         }
 
         for p in &self.projectiles {
-            let y3d = self.map.elevation_3d(p.pos) + 1.3;
+            let y3d = self.map.elevation_3d(p.pos) + p.altitude;
             snap.projectiles.extend_from_slice(&[
                 p.id.0 as f32,
                 p.kind.code(),
@@ -955,6 +1291,12 @@ impl SimWorld {
                 p.vel.x,
                 p.vel.y,
             ]);
+        }
+
+        for rz in &self.rad_zones {
+            let y3d = self.map.elevation_3d(rz.pos);
+            snap.rad_zones
+                .extend_from_slice(&[rz.pos.x, y3d, rz.pos.y, rz.radius]);
         }
 
         for fx in self.fx_queue.drain(..) {
@@ -986,10 +1328,7 @@ impl SimWorld {
             .filter(|b| b.faction == PLAYER_FACTION && b.kind == BuildingKind::Base)
             .collect();
         let player_tc_count = player_bases.len();
-        let main_base = player_bases
-            .iter()
-            .max_by_key(|b| b.base_stage)
-            .copied();
+        let main_base = player_bases.iter().max_by_key(|b| b.base_stage).copied();
 
         let player_tc_pos = main_base.map(|b| b.pos).or_else(|| {
             self.units
@@ -1008,14 +1347,21 @@ impl SimWorld {
             let status_label = match &u.order {
                 UnitOrder::Gather(_) => "Gathering".to_string(),
                 UnitOrder::ReturnToTc => "Hauling to Base".to_string(),
-                UnitOrder::AttackEntity(_) => "Defending / Combat".to_string(),
+                UnitOrder::AttackEntity(_) => "Combat".to_string(),
                 UnitOrder::AttackMove(_) => "Attack-Moving".to_string(),
                 UnitOrder::MoveTo(_) => "Moving".to_string(),
                 UnitOrder::LootBag(_) => "Looting".to_string(),
-                UnitOrder::None => format!("{}", u.role.label()),
+                UnitOrder::None => {
+                    if u.kind.is_vehicle() {
+                        u.kind.label().to_string()
+                    } else {
+                        u.role.label().to_string()
+                    }
+                }
             };
             UnitSummary {
                 id: u.id,
+                kind: u.kind,
                 name: u.name.clone(),
                 pos: u.pos,
                 hp: u.hp,
@@ -1095,7 +1441,14 @@ impl SimWorld {
         let minimap_units = self
             .units
             .iter()
+            .filter(|u| !u.faction.is_npc_hazard())
             .map(|u| (u.pos.x * inv_world, u.pos.y * inv_world, u.faction.0))
+            .collect();
+        let minimap_bosses = self
+            .units
+            .iter()
+            .filter(|u| u.kind.is_boss())
+            .map(|u| (u.pos.x * inv_world, u.pos.y * inv_world, u.kind as u8))
             .collect();
         let minimap_buildings = self
             .buildings
@@ -1140,12 +1493,31 @@ impl SimWorld {
             .filter(|b| b.is_airdrop)
             .map(|b| (b.pos.x * inv_world, b.pos.y * inv_world))
             .collect();
+        let minimap_monuments = self
+            .map
+            .monuments
+            .iter()
+            .map(|m| (m.pos.x * inv_world, m.pos.y * inv_world, m.kind as u8))
+            .collect();
+        let minimap_rad_zones = self
+            .rad_zones
+            .iter()
+            .map(|r| {
+                (
+                    r.pos.x * inv_world,
+                    r.pos.y * inv_world,
+                    r.radius * inv_world,
+                )
+            })
+            .collect();
 
         let next_airdrop_secs = if self.next_airdrop_tick > self.tick {
             ((self.next_airdrop_tick - self.tick) / 20) as u32
         } else {
             0
         };
+
+        let patrol_heli_active = self.units.iter().any(|u| u.kind == UnitKind::PatrolHeli);
 
         let events = self
             .events
@@ -1160,6 +1532,7 @@ impl SimWorld {
             match_seconds: (self.tick / 20) as u32,
             time_of_day: self.time_of_day(),
             next_airdrop_secs,
+            mutator: self.mutator,
             outcome: self.outcome,
             player_resources: pf.resources,
             player_pop: self.faction_pop(PLAYER_FACTION),
@@ -1174,6 +1547,11 @@ impl SimWorld {
             player_main_base_stage,
             player_next_base_label,
             player_next_base_cost,
+            player_perks: pf.perks.clone(),
+            pending_perk_choices: pf.pending_perk_choices.clone(),
+            perk_xp: pf.perk_xp,
+            next_perk_xp: pf.next_perk_xp,
+            patrol_heli_active,
             clan_roster,
             selected_units,
             selected_building,
@@ -1184,6 +1562,9 @@ impl SimWorld {
             minimap_territories,
             minimap_pings,
             minimap_airdrops,
+            minimap_monuments,
+            minimap_rad_zones,
+            minimap_bosses,
         }
     }
 
@@ -1194,6 +1575,7 @@ impl SimWorld {
         for u in &self.units {
             u.id.0.hash(&mut h);
             u.faction.0.hash(&mut h);
+            (u.kind as u8).hash(&mut h);
             (u.pos.x.to_bits()).hash(&mut h);
             (u.pos.y.to_bits()).hash(&mut h);
             (u.hp.to_bits()).hash(&mut h);

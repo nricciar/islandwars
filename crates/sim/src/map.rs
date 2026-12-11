@@ -5,7 +5,9 @@ use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::types::{EntityId, ResourceKind, ResourceNode, Vec2};
+use crate::types::{
+    EntityId, Monument, MonumentKind, MoveDomain, ResourceKind, ResourceNode, Vec2, WipeMutator,
+};
 
 pub const MAP_GRID: usize = 128;
 pub const TILE_SIZE: f32 = 2.0;
@@ -31,17 +33,17 @@ pub struct IslandMap {
     pub heights: Vec<f32>,
     pub biomes: Vec<u8>,
     pub monument_center: Vec2,
+    pub monuments: Vec<Monument>,
     pub spawn_points: Vec<Vec2>,
 }
 
 impl IslandMap {
-    pub fn generate(rng: &mut ChaCha8Rng) -> (Self, Vec<ResourceNode>, u32) {
+    pub fn generate(rng: &mut ChaCha8Rng, mutator: WipeMutator) -> (Self, Vec<ResourceNode>, u32) {
         let w = MAP_GRID;
         let h = MAP_GRID;
         let mut heights = vec![0.0_f32; w * h];
         let mut biomes = vec![0_u8; w * h];
 
-        // Random phase offsets for multi-octave deterministic value noise
         let ox1: f32 = rng.gen_range(0.0..1000.0);
         let oy1: f32 = rng.gen_range(0.0..1000.0);
         let ox2: f32 = rng.gen_range(0.0..1000.0);
@@ -51,7 +53,7 @@ impl IslandMap {
 
         let cx = (w as f32) * 0.5;
         let cy = (h as f32) * 0.5;
-        let max_r = cx * 0.88;
+        let max_r = cx * 0.86;
 
         for gz in 0..h {
             for gx in 0..w {
@@ -59,8 +61,8 @@ impl IslandMap {
                 let dy = (gz as f32 - cy) / max_r;
                 let dist = (dx * dx + dy * dy).sqrt();
 
-                // Radial island silhouette with slight organic warp
-                let warp = (value_noise(gx as f32 * 0.045 + ox1, gz as f32 * 0.045 + oy1) - 0.5) * 0.24;
+                let warp =
+                    (value_noise(gx as f32 * 0.045 + ox1, gz as f32 * 0.045 + oy1) - 0.5) * 0.24;
                 let radial = (1.0 - (dist + warp).max(0.0).powf(1.85)).clamp(0.0, 1.0);
 
                 let n1 = value_noise(gx as f32 * 0.055 + ox1, gz as f32 * 0.055 + oy1);
@@ -70,7 +72,6 @@ impl IslandMap {
 
                 let mut elev = (radial * (0.48 + fbm * 0.62)).clamp(0.0, 1.0);
 
-                // Carve a clean central plateau for "The Dome" monument
                 let center_dist = ((gx as f32 - cx).powi(2) + (gz as f32 - cy).powi(2)).sqrt();
                 if center_dist < 11.5 {
                     let t = ((11.5 - center_dist) / 4.5).clamp(0.0, 1.0);
@@ -107,39 +108,73 @@ impl IslandMap {
             heights,
             biomes,
             monument_center,
+            monuments: Vec::new(),
             spawn_points: Vec::new(),
         };
 
-        // Pick 3 well-separated coastal/grassland spawn points around the island
-        // Player: South-West, Red Raiders: North-East, Iron Syndicate: North-West / South-East
+        // 4 well-separated coastal/grassland spawn points (Player + 3 rival clans)
         let base_angle: f32 = rng.gen_range(0.0..std::f32::consts::TAU);
-        let angles = [
-            base_angle,
-            base_angle + std::f32::consts::TAU / 3.0,
-            base_angle + 2.0 * std::f32::consts::TAU / 3.0,
-        ];
-        for &ang in &angles {
+        for i in 0..4 {
+            let ang = base_angle + (i as f32) * (std::f32::consts::TAU / 4.0);
             let sp = map.find_coastal_spawn(ang);
             map.spawn_points.push(sp);
         }
 
-        // Populate resource nodes across the island
+        // Place 4 Tactical Monuments:
+        // 1. The Dome (Center)
+        map.monuments.push(Monument {
+            kind: MonumentKind::TheDome,
+            pos: monument_center,
+        });
+
+        // 2. Launch Site (inland mid-ring, guarded by Bradley APC!)
+        let launch_ang = base_angle + 0.78;
+        let launch_pos = map.find_inland_monument_spot(launch_ang, 40.0);
+        map.flatten_monument_pad(launch_pos, 6.0);
+        map.monuments.push(Monument {
+            kind: MonumentKind::LaunchSite,
+            pos: launch_pos,
+        });
+
+        // 3. Oxum's Gas Station (opposite inland mid-ring)
+        let gas_ang = launch_ang + std::f32::consts::PI;
+        let gas_pos = map.find_inland_monument_spot(gas_ang, 38.0);
+        map.flatten_monument_pad(gas_pos, 4.5);
+        map.monuments.push(Monument {
+            kind: MonumentKind::GasStation,
+            pos: gas_pos,
+        });
+
+        // 4. Offshore Oil Rig (out in deep ocean — reachable ONLY by Gunboat or Minicopter/Balloon!)
+        let rig_ang = base_angle + 2.35;
+        let rig_pos = map.find_offshore_spot(rig_ang);
+        map.monuments.push(Monument {
+            kind: MonumentKind::OilRig,
+            pos: rig_pos,
+        });
+
+        // Populate resource nodes
         let mut nodes = Vec::new();
         let mut next_id = 100_u32;
+        let rich_mult = if mutator == WipeMutator::RichIsland {
+            1.5
+        } else {
+            1.0
+        };
 
-        // Guarantee starter Wood + Stone right near each spawn point so early wipe feels snappy
+        // Starter Wood + Stone near each spawn point
         for &sp in &map.spawn_points {
             for i in 0..5 {
                 let a = (i as f32) * 1.25 + 0.3;
-                let d = 7.5 + (i % 2) as f32 * 3.0;
+                let d = 8.0 + (i % 2) as f32 * 3.0;
                 let p = Vec2::new(sp.x + a.cos() * d, sp.y + a.sin() * d);
                 if map.is_walkable_world(p) {
                     nodes.push(ResourceNode {
                         id: EntityId(next_id),
                         kind: ResourceKind::Wood,
                         pos: p,
-                        amount: 160,
-                        max_amount: 160,
+                        amount: (165.0 * rich_mult) as u32,
+                        max_amount: (165.0 * rich_mult) as u32,
                         scale: rng.gen_range(0.9..1.2),
                         respawn_ticks: 0,
                     });
@@ -148,15 +183,15 @@ impl IslandMap {
             }
             for i in 0..3 {
                 let a = (i as f32) * 2.1 + 1.0;
-                let d = 9.5;
+                let d = 10.0;
                 let p = Vec2::new(sp.x + a.cos() * d, sp.y + a.sin() * d);
                 if map.is_walkable_world(p) {
                     nodes.push(ResourceNode {
                         id: EntityId(next_id),
                         kind: ResourceKind::Stone,
                         pos: p,
-                        amount: 140,
-                        max_amount: 140,
+                        amount: (150.0 * rich_mult) as u32,
+                        max_amount: (150.0 * rich_mult) as u32,
                         scale: rng.gen_range(0.9..1.15),
                         respawn_ticks: 0,
                     });
@@ -165,34 +200,49 @@ impl IslandMap {
             }
         }
 
-        // Rich Scrap + Metal ring around the central Dome Monument (high-stakes hotspot!)
-        for i in 0..10 {
-            let a = (i as f32 / 10.0) * std::f32::consts::TAU;
-            let d = if i % 2 == 0 { 11.0 } else { 15.0 };
-            let p = Vec2::new(
-                monument_center.x + a.cos() * d,
-                monument_center.y + a.sin() * d,
-            );
-            let kind = if i % 3 == 0 {
-                ResourceKind::Metal
-            } else {
-                ResourceKind::Scrap
+        // Rich Scrap + Metal rings around Dome, Launch Site, and Gas Station
+        for &m in &map.monuments {
+            if m.kind == MonumentKind::OilRig {
+                continue;
+            }
+            let count = match m.kind {
+                MonumentKind::TheDome => 10,
+                MonumentKind::LaunchSite => 8,
+                _ => 6,
             };
-            nodes.push(ResourceNode {
-                id: EntityId(next_id),
-                kind,
-                pos: p,
-                amount: if kind == ResourceKind::Scrap { 130 } else { 150 },
-                max_amount: if kind == ResourceKind::Scrap { 130 } else { 150 },
-                scale: 1.1,
-                respawn_ticks: 0,
-            });
-            next_id += 1;
+            for i in 0..count {
+                let a = (i as f32 / count as f32) * std::f32::consts::TAU;
+                let d = if i % 2 == 0 { 11.5 } else { 15.0 };
+                let p = Vec2::new(m.pos.x + a.cos() * d, m.pos.y + a.sin() * d);
+                if !map.is_walkable_world(p) {
+                    continue;
+                }
+                let kind = if i % 3 == 0 {
+                    ResourceKind::Metal
+                } else {
+                    ResourceKind::Scrap
+                };
+                let amt = ((if kind == ResourceKind::Scrap {
+                    130.0
+                } else {
+                    150.0
+                }) * rich_mult) as u32;
+                nodes.push(ResourceNode {
+                    id: EntityId(next_id),
+                    kind,
+                    pos: p,
+                    amount: amt,
+                    max_amount: amt,
+                    scale: 1.1,
+                    respawn_ticks: 0,
+                });
+                next_id += 1;
+            }
         }
 
-        // Scatter natural forests, stone/metal boulders, and roadside scrap across the island
+        // Natural forests, stone/metal boulders & scrap across island
         let mut attempts = 0;
-        while nodes.len() < 210 && attempts < 2400 {
+        while nodes.len() < 225 && attempts < 2600 {
             attempts += 1;
             let x = rng.gen_range(16.0..(WORLD_SIZE - 16.0));
             let y = rng.gen_range(16.0..(WORLD_SIZE - 16.0));
@@ -200,11 +250,10 @@ impl IslandMap {
             if !map.is_walkable_world(p) {
                 continue;
             }
-            // Keep immediate spawn clearings & monument center clear
-            if map.spawn_points.iter().any(|sp| sp.dist(p) < 6.0) {
+            if map.spawn_points.iter().any(|sp| sp.dist(p) < 6.5) {
                 continue;
             }
-            if p.dist(monument_center) < 9.5 {
+            if map.monuments.iter().any(|m| m.pos.dist(p) < 10.5) {
                 continue;
             }
             if nodes.iter().any(|n| n.pos.dist(p) < 4.0) {
@@ -224,20 +273,20 @@ impl IslandMap {
                     }
                 }
                 Biome::Highland => {
-                    if roll < 0.45 {
+                    if roll < 0.48 {
                         ResourceKind::Metal
-                    } else if roll < 0.85 {
+                    } else if roll < 0.84 {
                         ResourceKind::Stone
                     } else {
                         ResourceKind::Scrap
                     }
                 }
                 Biome::Grassland => {
-                    if roll < 0.50 {
+                    if roll < 0.48 {
                         ResourceKind::Wood
-                    } else if roll < 0.74 {
+                    } else if roll < 0.72 {
                         ResourceKind::Stone
-                    } else if roll < 0.88 {
+                    } else if roll < 0.87 {
                         ResourceKind::Metal
                     } else {
                         ResourceKind::Scrap
@@ -255,12 +304,13 @@ impl IslandMap {
                 _ => continue,
             };
 
-            let amt = match kind {
-                ResourceKind::Wood => 180,
-                ResourceKind::Stone => 150,
-                ResourceKind::Metal => 140,
-                ResourceKind::Scrap => 95,
+            let base_amt = match kind {
+                ResourceKind::Wood => 180.0,
+                ResourceKind::Stone => 155.0,
+                ResourceKind::Metal => 145.0,
+                ResourceKind::Scrap => 100.0,
             };
+            let amt = (base_amt * rich_mult) as u32;
             nodes.push(ResourceNode {
                 id: EntityId(next_id),
                 kind,
@@ -276,21 +326,84 @@ impl IslandMap {
         (map, nodes, next_id)
     }
 
+    pub fn monument_pos(&self, kind: MonumentKind) -> Option<Vec2> {
+        self.monuments
+            .iter()
+            .find(|m| m.kind == kind)
+            .map(|m| m.pos)
+    }
+
+    fn flatten_monument_pad(&mut self, center: Vec2, grid_r: f32) {
+        let (cgx, cgz) = Self::world_to_grid(center);
+        let ir = grid_r.ceil() as isize;
+        let target_h = self.height_at_world(center).max(WATER_LEVEL + 0.14);
+        for dz in -ir..=ir {
+            for dx in -ir..=ir {
+                let gx = cgx as isize + dx;
+                let gz = cgz as isize + dz;
+                if gx < 1
+                    || gz < 1
+                    || gx >= (self.width - 1) as isize
+                    || gz >= (self.height - 1) as isize
+                {
+                    continue;
+                }
+                let d = ((dx * dx + dz * dz) as f32).sqrt();
+                if d <= grid_r {
+                    let idx = gz as usize * self.width + gx as usize;
+                    let t = ((grid_r - d) / 2.2).clamp(0.0, 1.0);
+                    self.heights[idx] = self.heights[idx] * (1.0 - t) + target_h * t;
+                    if d <= grid_r * 0.72 {
+                        self.biomes[idx] = Biome::Monument as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    fn find_inland_monument_spot(&self, angle: f32, target_dist: f32) -> Vec2 {
+        let cx = WORLD_SIZE * 0.5;
+        let cy = WORLD_SIZE * 0.5;
+        for delta in [0.0_f32, -8.0, 8.0, -14.0, 14.0] {
+            let r = (target_dist + delta).clamp(24.0, 62.0);
+            let p = Vec2::new(cx + angle.cos() * r, cy + angle.sin() * r);
+            if self.is_walkable_world(p) && self.spawn_points.iter().all(|sp| sp.dist(p) > 26.0) {
+                return p;
+            }
+        }
+        Vec2::new(cx + angle.cos() * 34.0, cy + angle.sin() * 34.0)
+    }
+
+    fn find_offshore_spot(&self, angle: f32) -> Vec2 {
+        let cx = WORLD_SIZE * 0.5;
+        let cy = WORLD_SIZE * 0.5;
+        for r in (96..=118).step_by(3) {
+            let p = Vec2::new(cx + angle.cos() * r as f32, cy + angle.sin() * r as f32);
+            if p.x > 16.0
+                && p.y > 16.0
+                && p.x < WORLD_SIZE - 16.0
+                && p.y < WORLD_SIZE - 16.0
+                && self.is_water_world(p)
+            {
+                return p;
+            }
+        }
+        Vec2::new(28.0, 28.0)
+    }
+
     fn find_coastal_spawn(&self, angle: f32) -> Vec2 {
         let cx = WORLD_SIZE * 0.5;
         let cy = WORLD_SIZE * 0.5;
-        // Walk inward from ocean until we hit comfortable beach/grassland
-        let mut best = Vec2::new(cx + angle.cos() * 48.0, cy + angle.sin() * 48.0);
-        for step in (28..105).rev() {
+        let mut best = Vec2::new(cx + angle.cos() * 52.0, cy + angle.sin() * 52.0);
+        for step in (34..105).rev() {
             let r = step as f32;
             let p = Vec2::new(cx + angle.cos() * r, cy + angle.sin() * r);
             if self.is_walkable_world(p) {
                 let b = self.biome_at_world(p);
                 if matches!(b, Biome::Grassland | Biome::Beach) {
-                    // Step slightly further inland so there's room for a base
                     let inland = Vec2::new(
-                        cx + angle.cos() * (r - 12.0).max(32.0),
-                        cy + angle.sin() * (r - 12.0).max(32.0),
+                        cx + angle.cos() * (r - 10.0).max(36.0),
+                        cy + angle.sin() * (r - 10.0).max(36.0),
                     );
                     if self.is_walkable_world(inland) {
                         return inland;
@@ -303,6 +416,31 @@ impl IslandMap {
         best
     }
 
+    pub fn find_nearest_water(&self, from: Vec2) -> Vec2 {
+        let (sx, sz) = Self::world_to_grid(from);
+        for r in 2..=36_isize {
+            let mut best: Option<(f32, Vec2)> = None;
+            for step in 0..24 {
+                let a = (step as f32 / 24.0) * std::f32::consts::TAU;
+                let gx = (sx as isize + (a.cos() * r as f32) as isize)
+                    .clamp(2, (self.width - 3) as isize) as usize;
+                let gz = (sz as isize + (a.sin() * r as f32) as isize)
+                    .clamp(2, (self.height - 3) as isize) as usize;
+                if self.height_at_grid(gx, gz) < WATER_LEVEL - 0.03 {
+                    let wp = Self::grid_to_world(gx, gz);
+                    let d = wp.dist_sq(from);
+                    if best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                        best = Some((d, wp));
+                    }
+                }
+            }
+            if let Some((_, wp)) = best {
+                return wp;
+            }
+        }
+        Vec2::new(18.0, 18.0)
+    }
+
     #[inline]
     pub fn world_to_grid(p: Vec2) -> (usize, usize) {
         let gx = ((p.x / TILE_SIZE).floor() as isize).clamp(0, (MAP_GRID - 1) as isize) as usize;
@@ -312,10 +450,7 @@ impl IslandMap {
 
     #[inline]
     pub fn grid_to_world(gx: usize, gz: usize) -> Vec2 {
-        Vec2::new(
-            (gx as f32 + 0.5) * TILE_SIZE,
-            (gz as f32 + 0.5) * TILE_SIZE,
-        )
+        Vec2::new((gx as f32 + 0.5) * TILE_SIZE, (gz as f32 + 0.5) * TILE_SIZE)
     }
 
     #[inline]
@@ -340,7 +475,6 @@ impl IslandMap {
         h0 + (h1 - h0) * tz
     }
 
-    /// World Y coordinate in 3D space (matching Three.js terrain displacement).
     pub fn elevation_3d(&self, p: Vec2) -> f32 {
         let h = self.height_at_world(p);
         ((h - WATER_LEVEL).max(0.0)) * 18.0
@@ -365,6 +499,11 @@ impl IslandMap {
     }
 
     #[inline]
+    pub fn is_water_grid(&self, gx: usize, gz: usize) -> bool {
+        gx < self.width && gz < self.height && self.height_at_grid(gx, gz) < WATER_LEVEL + 0.01
+    }
+
+    #[inline]
     pub fn is_walkable_world(&self, p: Vec2) -> bool {
         if p.x < 4.0 || p.y < 4.0 || p.x > WORLD_SIZE - 4.0 || p.y > WORLD_SIZE - 4.0 {
             return false;
@@ -372,26 +511,64 @@ impl IslandMap {
         self.height_at_world(p) >= WATER_LEVEL
     }
 
+    #[inline]
+    pub fn is_water_world(&self, p: Vec2) -> bool {
+        if p.x < 4.0 || p.y < 4.0 || p.x > WORLD_SIZE - 4.0 || p.y > WORLD_SIZE - 4.0 {
+            return false;
+        }
+        self.height_at_world(p) < WATER_LEVEL + 0.01
+    }
+
+    pub fn is_passable_for(&self, p: Vec2, domain: MoveDomain) -> bool {
+        if p.x < 4.0 || p.y < 4.0 || p.x > WORLD_SIZE - 4.0 || p.y > WORLD_SIZE - 4.0 {
+            return false;
+        }
+        match domain {
+            MoveDomain::Air => true,
+            MoveDomain::Water => self.is_water_world(p),
+            MoveDomain::Land => self.is_walkable_world(p),
+        }
+    }
+
     pub fn is_buildable_world(&self, p: Vec2) -> bool {
         if !self.is_walkable_world(p) {
             return false;
         }
-        // Cannot build directly inside the central Monument Dome ring
-        if p.dist(self.monument_center) < 13.5 {
+        if self.monuments.iter().any(|m| m.pos.dist(p) < 13.5) {
             return false;
         }
         let h = self.height_at_world(p);
         h >= WATER_LEVEL + 0.03 && h < 0.85
     }
 
-    /// Fast bounded A* pathfinder avoiding water and blocked cells.
     pub fn find_path(&self, start: Vec2, goal: Vec2, blocked: &[bool]) -> Vec<Vec2> {
+        self.find_path_domain(start, goal, blocked, MoveDomain::Land)
+    }
+
+    pub fn find_path_domain(
+        &self,
+        start: Vec2,
+        goal: Vec2,
+        blocked: &[bool],
+        domain: MoveDomain,
+    ) -> Vec<Vec2> {
+        if domain == MoveDomain::Air {
+            return vec![goal];
+        }
+
         let (sx, sz) = Self::world_to_grid(start);
         let (mut gx, mut gz) = Self::world_to_grid(goal);
 
-        // If goal tile is unwalkable, snap to nearest walkable neighbor
-        if !self.is_walkable_grid(gx, gz) {
-            if let Some((nx, nz)) = self.nearest_walkable_tile(gx, gz, 8) {
+        let tile_ok = |x: usize, z: usize| -> bool {
+            match domain {
+                MoveDomain::Land => self.is_walkable_grid(x, z),
+                MoveDomain::Water => self.is_water_grid(x, z),
+                MoveDomain::Air => true,
+            }
+        };
+
+        if !tile_ok(gx, gz) {
+            if let Some((nx, nz)) = self.nearest_domain_tile(gx, gz, 12, domain) {
                 gx = nx;
                 gz = nz;
             } else {
@@ -399,9 +576,15 @@ impl IslandMap {
             }
         }
 
-        // Quick line-of-sight check: if straight line is completely clear, skip A*!
-        if self.line_clear(start, Self::grid_to_world(gx, gz), blocked) {
-            return vec![goal];
+        let target_world = Self::grid_to_world(gx, gz);
+        if self.line_clear_domain(start, target_world, blocked, domain) {
+            return vec![
+                if domain == MoveDomain::Land && self.is_walkable_world(goal) {
+                    goal
+                } else {
+                    target_world
+                },
+            ];
         }
 
         let total = self.width * self.height;
@@ -438,7 +621,7 @@ impl IslandMap {
                 break;
             }
             expanded += 1;
-            if expanded > 1600 {
+            if expanded > 1800 {
                 break;
             }
             let cx = cur.idx % self.width;
@@ -454,16 +637,20 @@ impl IslandMap {
             for &(dx, dz, step_cost) in &dirs {
                 let nx = cx as isize + dx;
                 let nz = cz as isize + dz;
-                if nx < 1 || nz < 1 || nx >= (self.width - 1) as isize || nz >= (self.height - 1) as isize {
+                if nx < 1
+                    || nz < 1
+                    || nx >= (self.width - 1) as isize
+                    || nz >= (self.height - 1) as isize
+                {
                     continue;
                 }
                 let nux = nx as usize;
                 let nuz = nz as usize;
-                if !self.is_walkable_grid(nux, nuz) {
+                if !tile_ok(nux, nuz) {
                     continue;
                 }
                 let nidx = nuz * self.width + nux;
-                if nidx != goal_idx && blocked[nidx] {
+                if domain == MoveDomain::Land && nidx != goal_idx && blocked[nidx] {
                     continue;
                 }
                 let ng = cur_g.saturating_add(step_cost);
@@ -486,7 +673,6 @@ impl IslandMap {
         }
         rev.reverse();
 
-        // Thin waypoints slightly so unit steering feels organic
         if rev.len() > 2 {
             let mut thinned = Vec::with_capacity(rev.len() / 2 + 2);
             for (i, &wp) in rev.iter().enumerate() {
@@ -500,29 +686,56 @@ impl IslandMap {
         }
     }
 
-    fn line_clear(&self, a: Vec2, b: Vec2, blocked: &[bool]) -> bool {
+    fn line_clear_domain(&self, a: Vec2, b: Vec2, blocked: &[bool], domain: MoveDomain) -> bool {
         let dist = a.dist(b);
         let steps = (dist / 1.2).ceil().max(1.0) as usize;
         for i in 1..steps {
             let t = i as f32 / steps as f32;
             let p = Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
             let (gx, gz) = Self::world_to_grid(p);
-            if !self.is_walkable_grid(gx, gz) || blocked[gz * self.width + gx] {
-                return false;
+            match domain {
+                MoveDomain::Land => {
+                    if !self.is_walkable_grid(gx, gz) || blocked[gz * self.width + gx] {
+                        return false;
+                    }
+                }
+                MoveDomain::Water => {
+                    if !self.is_water_grid(gx, gz) {
+                        return false;
+                    }
+                }
+                MoveDomain::Air => {}
             }
         }
         true
     }
 
-    fn nearest_walkable_tile(&self, gx: usize, gz: usize, radius: isize) -> Option<(usize, usize)> {
+    fn nearest_domain_tile(
+        &self,
+        gx: usize,
+        gz: usize,
+        radius: isize,
+        domain: MoveDomain,
+    ) -> Option<(usize, usize)> {
         for r in 1..=radius {
             for dz in -r..=r {
                 for dx in -r..=r {
                     let nx = gx as isize + dx;
                     let nz = gz as isize + dz;
-                    if nx >= 0 && nz >= 0 && (nx as usize) < self.width && (nz as usize) < self.height {
-                        if self.is_walkable_grid(nx as usize, nz as usize) {
-                            return Some((nx as usize, nz as usize));
+                    if nx >= 1
+                        && nz >= 1
+                        && (nx as usize) < self.width - 1
+                        && (nz as usize) < self.height - 1
+                    {
+                        let ux = nx as usize;
+                        let uz = nz as usize;
+                        let ok = match domain {
+                            MoveDomain::Land => self.is_walkable_grid(ux, uz),
+                            MoveDomain::Water => self.is_water_grid(ux, uz),
+                            MoveDomain::Air => true,
+                        };
+                        if ok {
+                            return Some((ux, uz));
                         }
                     }
                 }
@@ -559,7 +772,9 @@ fn octile_heuristic(x1: usize, z1: usize, x2: usize, z2: usize) -> u32 {
 }
 
 fn hash2d(x: i32, y: i32) -> f32 {
-    let mut n = x.wrapping_mul(374761393).wrapping_add(y.wrapping_mul(668265263));
+    let mut n = x
+        .wrapping_mul(374761393)
+        .wrapping_add(y.wrapping_mul(668265263));
     n = (n ^ (n >> 13)).wrapping_mul(1274126177);
     n ^= n >> 16;
     ((n as u32) & 0x00ff_ffff) as f32 / 16777215.0

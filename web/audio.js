@@ -162,6 +162,54 @@ class SoundEngine {
     if (!this.canPlay("click", 45)) return;
     this.playTone("sine", 620, 480, 0.04, 0.05);
   }
+
+  missile() {
+    if (!this.canPlay("missile", 110)) return;
+    this.playNoise(0.24, 1600, 0.14, "bandpass");
+    this.playTone("sawtooth", 180, 520, 0.22, 0.09);
+  }
+
+  heliAlert() {
+    if (!this.canPlay("heli", 800)) return;
+    const t = this.ctx.currentTime;
+    // Urgent 3-pulse klaxon + deep rotor chop
+    for (let i = 0; i < 3; i++) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(520, t + i * 0.22);
+      osc.frequency.linearRampToValueAtTime(340, t + i * 0.22 + 0.16);
+      gain.gain.setValueAtTime(0.11, t + i * 0.22);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + i * 0.22 + 0.18);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t + i * 0.22);
+      osc.stop(t + i * 0.22 + 0.19);
+    }
+  }
+
+  perkUnlock() {
+    if (!this.canPlay("perk", 400)) return;
+    const t = this.ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, t + idx * 0.075);
+      gain.gain.setValueAtTime(0.11, t + idx * 0.075);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.075 + 0.25);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t + idx * 0.075);
+      osc.stop(t + idx * 0.075 + 0.26);
+    });
+  }
+
+  roadkill() {
+    if (!this.canPlay("roadkill", 150)) return;
+    this.playTone("sawtooth", 140, 50, 0.14, 0.16);
+    this.playNoise(0.12, 600, 0.14, "lowpass");
+  }
 }
 
 export const soundEngine = new SoundEngine();

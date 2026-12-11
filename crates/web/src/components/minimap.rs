@@ -41,29 +41,27 @@ pub fn minimap(props: &MinimapProps) -> Html {
 
     let on_click = {
         let on_pan = props.on_pan.clone();
+        let canvas_ref = canvas_ref.clone();
         Callback::from(move |e: MouseEvent| {
-            if let Some(target) = e.current_target() {
-                if let Ok(el) = target.dyn_into::<HtmlCanvasElement>() {
-                    let rect = el.get_bounding_client_rect();
-                    let nx = ((e.client_x() as f64 - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                    let ny = ((e.client_y() as f64 - rect.top()) / rect.height()).clamp(0.0, 1.0);
-                    on_pan.emit(((nx as f32) * WORLD_SIZE, (ny as f32) * WORLD_SIZE));
-                }
+            if let Some(el) = canvas_ref.cast::<HtmlCanvasElement>() {
+                let rect = el.get_bounding_client_rect();
+                let nx = ((e.client_x() as f64 - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                let ny = ((e.client_y() as f64 - rect.top()) / rect.height()).clamp(0.0, 1.0);
+                on_pan.emit(((nx as f32) * WORLD_SIZE, (ny as f32) * WORLD_SIZE));
             }
         })
     };
 
     let on_contextmenu = {
         let on_cmd = props.on_command_move.clone();
+        let canvas_ref = canvas_ref.clone();
         Callback::from(move |e: MouseEvent| {
             e.prevent_default();
-            if let Some(target) = e.current_target() {
-                if let Ok(el) = target.dyn_into::<HtmlCanvasElement>() {
-                    let rect = el.get_bounding_client_rect();
-                    let nx = ((e.client_x() as f64 - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                    let ny = ((e.client_y() as f64 - rect.top()) / rect.height()).clamp(0.0, 1.0);
-                    on_cmd.emit(((nx as f32) * WORLD_SIZE, (ny as f32) * WORLD_SIZE));
-                }
+            if let Some(el) = canvas_ref.cast::<HtmlCanvasElement>() {
+                let rect = el.get_bounding_client_rect();
+                let nx = ((e.client_x() as f64 - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                let ny = ((e.client_y() as f64 - rect.top()) / rect.height()).clamp(0.0, 1.0);
+                on_cmd.emit(((nx as f32) * WORLD_SIZE, (ny as f32) * WORLD_SIZE));
             }
         })
     };
@@ -112,24 +110,61 @@ fn draw_minimap(ctx: &CanvasRenderingContext2d, biomes: &[u8], snap: &HudSnapsho
         }
     }
 
-    // Central Dome Marker
-    ctx.set_stroke_style_str("rgba(249, 115, 22, 0.85)");
-    ctx.set_line_width(1.2);
-    ctx.begin_path();
-    let _ = ctx.arc(SIZE * 0.5, SIZE * 0.5, 6.0, 0.0, std::f64::consts::TAU);
-    ctx.stroke();
+    // Monuments (0=Dome, 1=Offshore Oil Rig, 2=Launch Site, 3=Gas Station)
+    for &(nx, ny, kind) in &snap.minimap_monuments {
+        let x = nx as f64 * SIZE;
+        let y = ny as f64 * SIZE;
+        match kind {
+            0 => {
+                ctx.set_stroke_style_str("rgba(249, 115, 22, 0.9)");
+                ctx.set_line_width(1.4);
+                ctx.begin_path();
+                let _ = ctx.arc(x, y, 5.5, 0.0, std::f64::consts::TAU);
+                ctx.stroke();
+            }
+            1 => {
+                ctx.set_fill_style_str("#06b6d4");
+                ctx.fill_rect(x - 4.0, y - 4.0, 8.0, 8.0);
+                ctx.set_stroke_style_str("#facc15");
+                ctx.set_line_width(1.2);
+                ctx.stroke_rect(x - 4.0, y - 4.0, 8.0, 8.0);
+            }
+            2 => {
+                ctx.set_fill_style_str("#e2e8f0");
+                ctx.fill_rect(x - 3.5, y - 3.5, 7.0, 7.0);
+            }
+            _ => {
+                ctx.set_fill_style_str("#f87171");
+                ctx.fill_rect(x - 2.5, y - 2.5, 5.0, 5.0);
+            }
+        }
+    }
+
+    // Radiation Storms (toxic green pulsing zones)
+    for &(nx, ny, nr) in &snap.minimap_rad_zones {
+        ctx.set_fill_style_str("rgba(34, 197, 94, 0.25)");
+        ctx.set_stroke_style_str("rgba(74, 222, 128, 0.9)");
+        ctx.set_line_width(1.2);
+        ctx.begin_path();
+        let _ = ctx.arc(
+            nx as f64 * SIZE,
+            ny as f64 * SIZE,
+            nr as f64 * SIZE,
+            0.0,
+            std::f64::consts::TAU,
+        );
+        ctx.fill();
+        ctx.stroke();
+    }
 
     // Territory Circles
     for &(nx, ny, nr, faction) in &snap.minimap_territories {
-        let col = match faction {
-            0 => "rgba(45, 212, 191, 0.28)",
-            1 => "rgba(239, 68, 68, 0.25)",
-            _ => "rgba(245, 158, 11, 0.25)",
-        };
-        let stroke = match faction {
-            0 => "rgba(45, 212, 191, 0.85)",
-            1 => "rgba(239, 68, 68, 0.8)",
-            _ => "rgba(245, 158, 11, 0.8)",
+        let (col, stroke) = match faction {
+            0 => ("rgba(45, 212, 191, 0.26)", "rgba(45, 212, 191, 0.85)"),
+            1 => ("rgba(239, 68, 68, 0.22)", "rgba(239, 68, 68, 0.8)"),
+            2 => ("rgba(245, 158, 11, 0.22)", "rgba(245, 158, 11, 0.8)"),
+            3 => ("rgba(168, 85, 247, 0.22)", "rgba(168, 85, 247, 0.8)"),
+            _ => ("rgba(132, 204, 22, 0.22)", "rgba(132, 204, 22, 0.8)"),
         };
         ctx.set_fill_style_str(col);
         ctx.set_stroke_style_str(stroke);
@@ -151,11 +186,18 @@ fn draw_minimap(ctx: &CanvasRenderingContext2d, biomes: &[u8], snap: &HudSnapsho
         let col = match faction {
             0 => "#2dd4bf",
             1 => "#ef4444",
-            _ => "#f59e0b",
+            2 => "#f59e0b",
+            3 => "#a855f7",
+            _ => "#84cc16",
         };
         ctx.set_fill_style_str(col);
         let sz = if is_tc { 5.0 } else { 3.0 };
-        ctx.fill_rect(nx as f64 * SIZE - sz * 0.5, ny as f64 * SIZE - sz * 0.5, sz, sz);
+        ctx.fill_rect(
+            nx as f64 * SIZE - sz * 0.5,
+            ny as f64 * SIZE - sz * 0.5,
+            sz,
+            sz,
+        );
     }
 
     // Units
@@ -163,19 +205,50 @@ fn draw_minimap(ctx: &CanvasRenderingContext2d, biomes: &[u8], snap: &HudSnapsho
         let col = match faction {
             0 => "#67e8f9",
             1 => "#fca5a5",
-            _ => "#fde047",
+            2 => "#fde047",
+            3 => "#d8b4fe",
+            _ => "#bef264",
         };
         ctx.set_fill_style_str(col);
         ctx.begin_path();
-        let _ = ctx.arc(nx as f64 * SIZE, ny as f64 * SIZE, 2.2, 0.0, std::f64::consts::TAU);
+        let _ = ctx.arc(
+            nx as f64 * SIZE,
+            ny as f64 * SIZE,
+            2.2,
+            0.0,
+            std::f64::consts::TAU,
+        );
         ctx.fill();
+    }
+
+    // Bosses (Patrol Heli & Bradley APC)
+    for &(nx, ny, kind) in &snap.minimap_bosses {
+        ctx.set_fill_style_str(if kind == 6 { "#ef4444" } else { "#a3e635" });
+        ctx.set_stroke_style_str("#ffffff");
+        ctx.set_line_width(1.2);
+        ctx.begin_path();
+        let _ = ctx.arc(
+            nx as f64 * SIZE,
+            ny as f64 * SIZE,
+            4.2,
+            0.0,
+            std::f64::consts::TAU,
+        );
+        ctx.fill();
+        ctx.stroke();
     }
 
     // Airdrops (bright pulsing golden diamond)
     for &(nx, ny) in &snap.minimap_airdrops {
         ctx.set_fill_style_str("#facc15");
         ctx.begin_path();
-        let _ = ctx.arc(nx as f64 * SIZE, ny as f64 * SIZE, 4.2, 0.0, std::f64::consts::TAU);
+        let _ = ctx.arc(
+            nx as f64 * SIZE,
+            ny as f64 * SIZE,
+            4.2,
+            0.0,
+            std::f64::consts::TAU,
+        );
         ctx.fill();
     }
 
@@ -191,7 +264,13 @@ fn draw_minimap(ctx: &CanvasRenderingContext2d, biomes: &[u8], snap: &HudSnapsho
         ctx.set_stroke_style_str(&col);
         ctx.set_line_width(1.6);
         ctx.begin_path();
-        let _ = ctx.arc(nx as f64 * SIZE, ny as f64 * SIZE, radius, 0.0, std::f64::consts::TAU);
+        let _ = ctx.arc(
+            nx as f64 * SIZE,
+            ny as f64 * SIZE,
+            radius,
+            0.0,
+            std::f64::consts::TAU,
+        );
         ctx.stroke();
     }
 }

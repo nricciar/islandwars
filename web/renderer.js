@@ -4,11 +4,15 @@ import { soundEngine } from "./audio.js";
 const WORLD_SIZE = 256;
 const WATER_LEVEL = 0.24;
 
-const FACTION_COLORS = [
-  0x2dd4bf, // 0: Player (Teal/Cyan)
-  0xef4444, // 1: Red Raiders (Crimson)
-  0xf59e0b, // 2: Iron Syndicate (Amber/Gold)
-];
+const FACTION_COLORS = {
+  0: 0x2dd4bf,   // Player (Teal/Cyan)
+  1: 0xef4444,   // Red Raiders (Crimson)
+  2: 0xf59e0b,   // Iron Syndicate (Amber)
+  3: 0xa855f7,   // Sky Pirates (Purple)
+  4: 0x84cc16,   // Grub Swarm (Lime)
+  250: 0x78350f, // Wildlife (Bear Brown)
+  251: 0x991b1b, // Bosses (Patrol Heli / Bradley / Grubs)
+};
 
 const TIER_COLORS = [
   0x9a6b3f, // Wood
@@ -45,6 +49,8 @@ class IslandRenderer {
     this.lootMeshes = new Map();
     this.projMeshes = new Map();
     this.territoryMeshes = [];
+    this.radZoneMeshes = [];
+    this.monumentGroups = [];
 
     // Transient FX
     this.particles = [];
@@ -181,18 +187,16 @@ class IslandRenderer {
     this.renderer.setSize(w, h);
   }
 
-  initTerrain(gridW, gridH, heights, biomes) {
+  initTerrain(gridW, gridH, heights, biomes, monumentsBuf) {
     if (!this.initialized) this.init("game-canvas");
 
-    // Clear previous match objects
     if (this.terrainMesh) {
       this.scene.remove(this.terrainMesh);
       this.terrainMesh.geometry.dispose();
       this.terrainMesh.material.dispose();
     }
-    if (this.domeGroup) {
-      this.scene.remove(this.domeGroup);
-    }
+    for (const mg of this.monumentGroups) this.scene.remove(mg);
+    this.monumentGroups = [];
     this.clearPool(this.unitMeshes);
     this.clearPool(this.buildingMeshes);
     this.clearPool(this.nodeMeshes);
@@ -200,8 +204,9 @@ class IslandRenderer {
     this.clearPool(this.projMeshes);
     for (const m of this.territoryMeshes) this.scene.remove(m);
     this.territoryMeshes = [];
+    for (const r of this.radZoneMeshes) this.scene.remove(r);
+    this.radZoneMeshes = [];
 
-    // Build low-poly terrain mesh aligned to world [0..256]
     const geo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, gridW - 1, gridH - 1);
     geo.rotateX(-Math.PI / 2);
     const posAttr = geo.attributes.position;
@@ -216,7 +221,6 @@ class IslandRenderer {
 
         const b = biomes[idx] || 0;
         const col = BIOME_COLORS[Math.min(b, BIOME_COLORS.length - 1)].clone();
-        // Slight height shading variation for rich faceted depth
         const shade = 0.92 + ((gx * 37 + gz * 17) % 13) * 0.012;
         col.multiplyScalar(shade);
         colors[idx * 3] = col.r;
@@ -239,12 +243,98 @@ class IslandRenderer {
     this.terrainMesh.receiveShadow = true;
     this.scene.add(this.terrainMesh);
 
-    // Build iconic Rust "The Dome" Monument landmark at island center (128, 128)
-    const centerIdx = Math.floor(gridH / 2) * gridW + Math.floor(gridW / 2);
-    const centerY = Math.max(0, (heights[centerIdx] - WATER_LEVEL) * 18.0);
-    this.domeGroup = this.createDomeMonument();
-    this.domeGroup.position.set(WORLD_SIZE * 0.5, centerY, WORLD_SIZE * 0.5);
-    this.scene.add(this.domeGroup);
+    // Build all 4 Monuments (Dome, Offshore Oil Rig, Launch Site, Gas Station)!
+    if (monumentsBuf && monumentsBuf.length >= 4) {
+      for (let i = 0; i < monumentsBuf.length; i += 4) {
+        const kind = monumentsBuf[i] | 0;
+        const mx = monumentsBuf[i + 1];
+        const my = monumentsBuf[i + 2];
+        const mz = monumentsBuf[i + 3];
+        let mGroup = null;
+        if (kind === 0) mGroup = this.createDomeMonument();
+        else if (kind === 1) mGroup = this.createOilRigMonument();
+        else if (kind === 2) mGroup = this.createLaunchSiteMonument();
+        else mGroup = this.createGasStationMonument();
+        mGroup.position.set(mx, kind === 1 ? 0 : my, mz);
+        this.scene.add(mGroup);
+        this.monumentGroups.push(mGroup);
+      }
+    }
+  }
+
+  createOilRigMonument() {
+    const g = new THREE.Group();
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.65, roughness: 0.45, flatShading: true });
+    const yellowMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.6, metalness: 0.3, flatShading: true });
+    const deckMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.75, flatShading: true });
+
+    // 4 massive legs rising out of the ocean
+    for (const [lx, lz] of [[-5, -5], [5, -5], [-5, 5], [5, 5]]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.85, 8.0, 6), yellowMat);
+      leg.position.set(lx, 0.2, lz);
+      g.add(leg);
+    }
+    // Main platform deck
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(13.5, 0.9, 13.5), deckMat);
+    deck.position.y = 3.5;
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+    g.add(deck);
+    // Helipad ring
+    const pad = new THREE.Mesh(
+      new THREE.RingGeometry(2.6, 3.3, 20),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
+    );
+    pad.rotation.x = -Math.PI / 2;
+    pad.position.set(-2.2, 4.02, 1.5);
+    g.add(pad);
+    // Derrick crane tower + red beacon
+    const derrick = new THREE.Mesh(new THREE.ConeGeometry(2.4, 9.5, 4), steelMat);
+    derrick.position.set(3.4, 8.6, -2.5);
+    derrick.rotation.y = Math.PI / 4;
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.5, 8, 8), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+    beacon.position.set(3.4, 13.6, -2.5);
+    g.add(derrick, beacon);
+    return g;
+  }
+
+  createLaunchSiteMonument() {
+    const g = new THREE.Group();
+    const concMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.95, flatShading: true });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5, flatShading: true });
+    const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.6, flatShading: true });
+    const gantryMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.75, flatShading: true });
+
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(14.0, 0.5, 14.0), concMat);
+    pad.position.y = 0.25;
+    pad.receiveShadow = true;
+    const rocketBody = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.3, 10.5, 8), whiteMat);
+    rocketBody.position.y = 5.6;
+    const rocketNose = new THREE.Mesh(new THREE.ConeGeometry(1.1, 2.8, 8), redMat);
+    rocketNose.position.y = 12.2;
+    const gantry = new THREE.Mesh(new THREE.BoxGeometry(1.8, 11.0, 1.8), gantryMat);
+    gantry.position.set(3.2, 5.5, 0);
+    g.add(pad, rocketBody, rocketNose, gantry);
+    g.traverse((c) => { if (c.isMesh) { c.castShadow = true; c.receiveShadow = true; } });
+    return g;
+  }
+
+  createGasStationMonument() {
+    const g = new THREE.Group();
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.7, flatShading: true });
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.85, flatShading: true });
+    const store = new THREE.Mesh(new THREE.BoxGeometry(5.5, 2.4, 3.6), wallMat);
+    store.position.set(-1.5, 1.2, -1.2);
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.45, 4.4), roofMat);
+    canopy.position.set(1.5, 3.2, 1.5);
+    for (const [px, pz] of [[-1.6, 0.0], [4.4, 0.0], [-1.6, 3.0], [4.4, 3.0]]) {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 3.2, 5), wallMat);
+      p.position.set(px, 1.6, pz);
+      g.add(p);
+    }
+    g.add(store, canopy);
+    g.traverse((c) => { if (c.isMesh) { c.castShadow = true; c.receiveShadow = true; } });
+    return g;
   }
 
   createDomeMonument() {
@@ -343,6 +433,7 @@ class IslandRenderer {
     lootBuf,
     projBuf,
     territoriesBuf,
+    radZonesBuf,
     fxBuf,
     selectedIds,
     timeOfDay
@@ -362,6 +453,7 @@ class IslandRenderer {
     this.syncLoot(lootBuf);
     this.syncProjectiles(projBuf);
     this.syncTerritories(territoriesBuf);
+    this.syncRadZones(radZonesBuf);
     this.processFx(fxBuf);
     this.updateTransientFx(dt);
 
@@ -451,7 +543,7 @@ class IslandRenderer {
   // ---- ENTITY SYNCING ----
 
   syncUnits(buf, selectedSet) {
-    const stride = 12;
+    const stride = 13;
     const seen = new Set();
     this.latestUnits = [];
 
@@ -468,55 +560,68 @@ class IslandRenderer {
       const hasArmor = buf[i + 9] > 0.5;
       const carryRatio = buf[i + 10];
       const swing = buf[i + 11];
+      const unitKind = buf[i + 12] | 0;
 
       seen.add(id);
-      this.latestUnits.push({ id, faction, x, y, z });
+      this.latestUnits.push({ id, faction, x, y, z, unitKind });
 
       let mesh = this.unitMeshes.get(id);
-      if (!mesh) {
-        mesh = this.createUnitMesh(faction);
+      if (!mesh || mesh.userData.unitKind !== unitKind) {
+        if (mesh) this.scene.remove(mesh);
+        mesh = unitKind === 0 ? this.createUnitMesh(faction) : this.createSpecialUnitMesh(unitKind, faction);
+        mesh.userData.unitKind = unitKind;
         this.unitMeshes.set(id, mesh);
         this.scene.add(mesh);
       }
 
-      const bob = Math.abs(Math.sin(this.animTime * 9.0 + id)) * 0.12;
+      const isAir = unitKind === 3 || unitKind === 4 || unitKind === 6;
+      const bob = isAir
+        ? Math.sin(this.animTime * 2.8 + id) * 0.45
+        : unitKind === 1
+        ? Math.sin(this.animTime * 3.5 + id) * 0.14
+        : Math.abs(Math.sin(this.animTime * 9.0 + id)) * 0.12;
       mesh.position.set(x, y + bob, z);
       mesh.rotation.y = yaw;
 
-      // Update selection ring
+      // Spin rotors on Minicopters & Patrol Helis!
+      if (mesh.userData.rotor) {
+        mesh.userData.rotor.rotation.y += 0.55;
+      }
+
       const sel = selectedSet.has(id);
-      mesh.userData.selRing.visible = sel;
-      if (sel) {
-        mesh.userData.selRing.rotation.z = this.animTime * 1.5;
+      if (mesh.userData.selRing) {
+        mesh.userData.selRing.visible = sel;
+        if (sel) mesh.userData.selRing.rotation.z = this.animTime * 1.5;
       }
 
-      // Armor helmet/chestplate visibility
-      mesh.userData.armor.visible = hasArmor;
-
-      // Backpack scales with carried loot
-      mesh.userData.pack.visible = carryRatio > 0.05;
-      mesh.userData.pack.scale.setScalar(0.75 + carryRatio * 0.65);
-
-      // Weapon silhouette swap + swing recoil
-      const wGroup = mesh.userData.weapons;
-      for (let wi = 0; wi < wGroup.length; wi++) {
-        wGroup[wi].visible = wi === weaponCode;
+      if (unitKind === 0) {
+        mesh.userData.armor.visible = hasArmor;
+        mesh.userData.pack.visible = carryRatio > 0.05;
+        mesh.userData.pack.scale.setScalar(0.75 + carryRatio * 0.65);
+        const wGroup = mesh.userData.weapons;
+        for (let wi = 0; wi < wGroup.length; wi++) {
+          wGroup[wi].visible = wi === weaponCode;
+        }
+        mesh.userData.armPivot.rotation.x = -swing * 1.1;
+        const roleColors = [0x94a3b8, 0x4ade80, 0x38bdf8, 0xf97316];
+        mesh.userData.roleDot.material.color.setHex(roleColors[roleCode] || 0x94a3b8);
       }
-      mesh.userData.armPivot.rotation.x = -swing * 1.1;
 
-      // Role indicator dot color
-      const roleColors = [0x94a3b8, 0x4ade80, 0x38bdf8, 0xf97316];
-      mesh.userData.roleDot.material.color.setHex(roleColors[roleCode] || 0x94a3b8);
-
-      // HP bar (show if damaged or selected)
-      const showHp = sel || hpRatio < 0.99;
+      const showHp = sel || hpRatio < 0.99 || unitKind === 6 || unitKind === 7;
       mesh.userData.hpBg.visible = showHp;
       mesh.userData.hpFill.visible = showHp;
       if (showHp) {
+        const halfW = mesh.userData.hpHalfW || 0.65;
         mesh.userData.hpFill.scale.x = Math.max(0.02, hpRatio);
-        mesh.userData.hpFill.position.x = -(1.0 - hpRatio) * 0.65;
+        mesh.userData.hpFill.position.x = -(1.0 - hpRatio) * halfW;
         mesh.userData.hpFill.material.color.setHex(
-          hpRatio > 0.5 ? 0x22c55e : hpRatio > 0.25 ? 0xf59e0b : 0xef4444
+          unitKind === 6 || unitKind === 7
+            ? 0xef4444
+            : hpRatio > 0.5
+            ? 0x22c55e
+            : hpRatio > 0.25
+            ? 0xf59e0b
+            : 0xef4444
         );
         mesh.userData.hpPivot.lookAt(this.camera.position);
       }
@@ -528,6 +633,191 @@ class IslandRenderer {
         this.unitMeshes.delete(id);
       }
     }
+  }
+
+  createSpecialUnitMesh(kind, faction) {
+    const g = new THREE.Group();
+    const fCol = FACTION_COLORS[faction] || 0xffffff;
+    const fMat = new THREE.MeshStandardMaterial({ color: fCol, roughness: 0.55, flatShading: true });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.4, flatShading: true });
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6, roughness: 0.45, flatShading: true });
+    let rotor = null;
+    let hpY = 3.2;
+    let hpW = 1.6;
+    let selR = 1.8;
+
+    if (kind === 1) {
+      // GUNBOAT RHIB
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.75, 3.8), darkMat);
+      hull.position.y = 0.4;
+      const bow = new THREE.Mesh(new THREE.ConeGeometry(1.15, 1.5, 4), fMat);
+      bow.rotation.x = Math.PI / 2;
+      bow.rotation.y = Math.PI / 4;
+      bow.position.set(0, 0.45, 2.4);
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.9, 1.2), fMat);
+      cabin.position.set(0, 1.1, -0.3);
+      const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 1.4, 5), darkMat);
+      gun.rotation.x = Math.PI / 2;
+      gun.position.set(0, 1.25, 1.4);
+      g.add(hull, bow, cabin, gun);
+      selR = 2.4;
+      hpY = 2.8;
+    } else if (kind === 2) {
+      // ARMORED RAID CAR
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.85, 3.8), metalMat);
+      chassis.position.y = 0.85;
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.85, 2.0), fMat);
+      cab.position.set(0, 1.65, -0.2);
+      const turret = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.4, 1.4), darkMat);
+      turret.position.set(0, 2.25, 0.4);
+      const wheelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 });
+      for (const [wx, wz] of [[-1.15, 1.2], [1.15, 1.2], [-1.15, -1.2], [1.15, -1.2]]) {
+        const w = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.4, 8), wheelMat);
+        w.rotation.z = Math.PI / 2;
+        w.position.set(wx, 0.5, wz);
+        g.add(w);
+      }
+      g.add(chassis, cab, turret);
+      selR = 2.4;
+      hpY = 3.4;
+    } else if (kind === 3) {
+      // MINICOPTER
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.95, 2.2), fMat);
+      body.position.y = 0.7;
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 2.4), darkMat);
+      tail.position.set(0, 0.8, -2.0);
+      const skidL = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.15, 2.4), darkMat);
+      skidL.position.set(-0.75, 0.1, 0);
+      const skidR = skidL.clone();
+      skidR.position.x = 0.75;
+      rotor = new THREE.Group();
+      rotor.position.set(0, 1.55, 0);
+      const b1 = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.08, 0.25), darkMat);
+      const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.08, 4.4), darkMat);
+      rotor.add(b1, b2);
+      g.add(body, tail, skidL, skidR, rotor);
+      selR = 2.2;
+      hpY = 2.6;
+    } else if (kind === 4) {
+      // HOT AIR BALLOON
+      const env = new THREE.Mesh(new THREE.DodecahedronGeometry(2.6, 1), fMat);
+      env.position.y = 3.6;
+      env.scale.set(1.0, 1.25, 1.0);
+      const stripe = new THREE.Mesh(
+        new THREE.TorusGeometry(2.45, 0.22, 6, 14),
+        new THREE.MeshBasicMaterial({ color: 0xfef08a })
+      );
+      stripe.rotation.x = Math.PI / 2;
+      stripe.position.y = 3.6;
+      const basket = new THREE.Mesh(
+        new THREE.BoxGeometry(1.4, 1.0, 1.4),
+        new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.9, flatShading: true })
+      );
+      basket.position.y = 0.5;
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.35, 0.8, 5), new THREE.MeshBasicMaterial({ color: 0xf97316 }));
+      flame.position.y = 1.45;
+      g.add(env, stripe, basket, flame);
+      selR = 2.6;
+      hpY = 7.4;
+    } else if (kind === 5) {
+      // GRIZZLY BEAR
+      const bearMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.9, flatShading: true });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.95, 1.85), bearMat);
+      body.position.y = 0.78;
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.65, 0.75), bearMat);
+      head.position.set(0, 1.05, 1.15);
+      g.add(body, head);
+      selR = 1.3;
+      hpY = 2.1;
+    } else if (kind === 6) {
+      // ATTACK PATROL HELICOPTER BOSS!
+      const heliMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.7, roughness: 0.35, flatShading: true });
+      const fuse = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.6, 5.8), heliMat);
+      fuse.position.y = 1.2;
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.65, 4.8), heliMat);
+      tail.position.set(0, 1.5, -4.6);
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.3, 1.3), new THREE.MeshStandardMaterial({ color: 0x991b1b, flatShading: true }));
+      wing.position.set(0, 1.1, 0.3);
+      rotor = new THREE.Group();
+      rotor.position.set(0, 2.35, 0.2);
+      const rb1 = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.12, 0.4), darkMat);
+      const rb2 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.12, 9.6), darkMat);
+      rotor.add(rb1, rb2);
+      // Iconic menacing RED SEARCHLIGHT CONE shining onto the ground!
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(6.5, 14.0, 16, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xef4444,
+          transparent: true,
+          opacity: 0.16,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      cone.position.set(0, -6.5, 2.2);
+      g.add(fuse, tail, wing, rotor, cone);
+      selR = 3.6;
+      hpY = 3.6;
+      hpW = 3.2;
+    } else if (kind === 7) {
+      // BRADLEY APC TANK BOSS!
+      const oliveMat = new THREE.MeshStandardMaterial({ color: 0x3f6212, roughness: 0.7, metalness: 0.35, flatShading: true });
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.35, 4.4), oliveMat);
+      hull.position.y = 1.05;
+      const turret = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.9, 1.9), oliveMat);
+      turret.position.set(0, 2.1, -0.2);
+      const cannon = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 2.8, 6), darkMat);
+      cannon.rotation.x = Math.PI / 2;
+      cannon.position.set(0, 2.15, 1.8);
+      const redEye = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.2), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+      redEye.position.set(0, 2.35, 0.8);
+      g.add(hull, turret, cannon, redEye);
+      selR = 2.8;
+      hpY = 3.6;
+      hpW = 2.8;
+    } else {
+      // DB GRUB AMBUSH BANDIT
+      const hood = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 1.35, 6), darkMat);
+      hood.position.y = 0.72;
+      const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.36, 0), new THREE.MeshStandardMaterial({ color: 0x991b1b, flatShading: true }));
+      head.position.y = 1.6;
+      g.add(hood, head);
+      selR = 1.2;
+      hpY = 2.4;
+    }
+
+    g.traverse((c) => {
+      if (c.isMesh && !c.material.transparent) {
+        c.castShadow = true;
+        c.receiveShadow = true;
+      }
+    });
+
+    const selRing = new THREE.Mesh(
+      new THREE.RingGeometry(selR, selR + 0.35, 24),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+    );
+    selRing.rotation.x = -Math.PI / 2;
+    selRing.position.y = 0.1;
+    selRing.visible = false;
+    g.add(selRing);
+
+    const hpPivot = new THREE.Group();
+    hpPivot.position.y = hpY;
+    const hpBg = new THREE.Mesh(
+      new THREE.PlaneGeometry(hpW + 0.12, 0.26),
+      new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide })
+    );
+    const hpFill = new THREE.Mesh(
+      new THREE.PlaneGeometry(hpW, 0.18),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide })
+    );
+    hpFill.position.z = 0.02;
+    hpPivot.add(hpBg, hpFill);
+    g.add(hpPivot);
+
+    g.userData = { selRing, hpPivot, hpBg, hpFill, hpHalfW: hpW * 0.5, rotor };
+    return g;
   }
 
   createUnitMesh(faction) {
@@ -779,6 +1069,28 @@ class IslandRenderer {
       const trim = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.25, 1.9), accentMat);
       trim.position.y = 1.35;
       g.add(table, trim, lamp);
+    } else if (kind === 6) {
+      // SAM SITE Anti-Air Missile Launcher!
+      const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.4, flatShading: true });
+      const podMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.65, roughness: 0.45, flatShading: true });
+      const tipMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.8, 1.0, 6), steelMat);
+      base.position.y = 0.5;
+      const mount = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.2, 1.5), steelMat);
+      mount.position.y = 1.5;
+      const podL = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.85, 2.2), podMat);
+      podL.position.set(-0.95, 2.2, 0);
+      podL.rotation.x = -0.45;
+      const podR = podL.clone();
+      podR.position.x = 0.95;
+      const tipL = new THREE.Mesh(new THREE.SphereGeometry(0.28, 6, 6), tipMat);
+      tipL.position.set(-0.95, 2.65, 0.95);
+      const tipR = tipL.clone();
+      tipR.position.x = 0.95;
+      const radar = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.2, 0.35, 8), accentMat);
+      radar.position.set(0, 2.6, -0.4);
+      radar.rotation.x = 0.6;
+      g.add(base, mount, podL, podR, tipL, tipR, radar);
     }
 
     g.traverse((c) => {
@@ -1250,9 +1562,22 @@ class IslandRenderer {
 
       let mesh = this.projMeshes.get(id);
       if (!mesh) {
-        const col = kind === 3 ? 0xef4444 : kind === 0 ? 0xfef08a : 0xfbbf24;
+        const col =
+          kind === 4
+            ? 0xff3b30
+            : kind === 5
+            ? 0xf97316
+            : kind === 3
+            ? 0xef4444
+            : kind === 0
+            ? 0xfef08a
+            : 0xfbbf24;
         const geo =
-          kind === 3
+          kind === 4
+            ? new THREE.BoxGeometry(0.32, 0.32, 1.6)
+            : kind === 5
+            ? new THREE.DodecahedronGeometry(0.45, 0)
+            : kind === 3
             ? new THREE.BoxGeometry(0.45, 0.35, 0.45)
             : new THREE.BoxGeometry(0.14, 0.14, kind === 0 ? 1.1 : 0.8);
         mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col }));
@@ -1301,6 +1626,55 @@ class IslandRenderer {
         m.position.set(x, y + 0.35, z);
         m.scale.setScalar(r);
         m.material.color.setHex(FACTION_COLORS[faction] || 0x2dd4bf);
+      } else {
+        m.visible = false;
+      }
+    }
+  }
+
+  syncRadZones(buf) {
+    const stride = 4;
+    const count = buf ? buf.length / stride : 0;
+    while (this.radZoneMeshes.length < count) {
+      const grp = new THREE.Group();
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(1.0, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        new THREE.MeshBasicMaterial({
+          color: 0x22c55e,
+          transparent: true,
+          opacity: 0.16,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.95, 1.0, 36),
+        new THREE.MeshBasicMaterial({
+          color: 0x4ade80,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.65,
+          depthWrite: false,
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.2;
+      grp.add(dome, ring);
+      this.scene.add(grp);
+      this.radZoneMeshes.push(grp);
+    }
+    for (let idx = 0; idx < this.radZoneMeshes.length; idx++) {
+      const m = this.radZoneMeshes[idx];
+      if (idx < count) {
+        const off = idx * stride;
+        const x = buf[off];
+        const y = buf[off + 1];
+        const z = buf[off + 2];
+        const r = buf[off + 3];
+        m.visible = true;
+        m.position.set(x, y, z);
+        const pulse = 1.0 + Math.sin(this.animTime * 4.0) * 0.03;
+        m.scale.set(r * pulse, r * 0.55, r * pulse);
       } else {
         m.visible = false;
       }
@@ -1370,6 +1744,25 @@ class IslandRenderer {
       } else if (kind === 9) {
         // Unit Death
         this.spawnBurst(x, y + 1.2, z, 0xdc2626, 12, 6.0);
+      } else if (kind === 10) {
+        // Missile Launch (SAM / Patrol Heli / Bradley)
+        this.spawnBurst(x, y + 2.5, z, 0xf97316, 10, 6.5);
+        if (audible) soundEngine.missile();
+      } else if (kind === 11) {
+        // Patrol Helicopter Alert!
+        soundEngine.heliAlert();
+        this.spawnChevron(x, y + 0.4, z, 0xef4444, 12.0);
+        this.spawnPopup(x, y + 8.0, z, "PATROL HELI!", "#ef4444");
+      } else if (kind === 12) {
+        // Clan Doctrine Unlock!
+        soundEngine.perkUnlock();
+        this.spawnBurst(x, y + 3.0, z, 0x38bdf8, 16, 8.0);
+        this.spawnPopup(x, y + 5.0, z, "DOCTRINE READY!", "#38bdf8");
+      } else if (kind === 13) {
+        // Armored Car Roadkill!
+        this.spawnBurst(x, y + 1.0, z, 0xef4444, 14, 7.5);
+        if (audible) soundEngine.roadkill();
+        this.spawnPopup(x, y + 2.6, z, "ROADKILL!", "#ef4444");
       }
     }
   }
@@ -1490,14 +1883,33 @@ class IslandRenderer {
     return null;
   }
 
-  findEntityNearWorld(pt) {
-    // Check units, loot bags, buildings, nodes near raycasted ground point
+  findEntityNearWorld(pt, clientX = null, clientY = null) {
+    // First check screen-space click on airborne aircraft/bosses so clicking directly on a Heli/Balloon hits cleanly!
+    if (clientX !== null && clientY !== null) {
+      let bestAir = null;
+      let bestAirD = 42;
+      for (const u of this.latestUnits) {
+        if (u.unitKind === 3 || u.unitKind === 4 || u.unitKind === 6) {
+          const scr = this.projectToScreen(u.x, u.y + 1.5, u.z);
+          if (scr.visible) {
+            const sd = Math.hypot(scr.x - clientX, scr.y - clientY);
+            if (sd < bestAirD) {
+              bestAirD = sd;
+              bestAir = { type: "unit", id: u.id, faction: u.faction };
+            }
+          }
+        }
+      }
+      if (bestAir) return bestAir;
+    }
+
     let best = null;
-    let bestD = 3.2;
+    let bestD = 3.6;
 
     for (const u of this.latestUnits) {
+      const hitR = u.unitKind === 6 ? 5.5 : u.unitKind >= 1 ? 4.0 : 3.2;
       const d = Math.hypot(u.x - pt.x, u.z - pt.z);
-      if (d < bestD) {
+      if (d < hitR && d < bestD + 2.0) {
         bestD = d;
         best = { type: "unit", id: u.id, faction: u.faction };
       }
@@ -1506,7 +1918,7 @@ class IslandRenderer {
 
     for (const bag of this.latestLoot) {
       const d = Math.hypot(bag.x - pt.x, bag.z - pt.z);
-      if (d < 2.8) {
+      if (d < (bag.isAirdrop ? 4.2 : 3.0)) {
         return { type: "loot", id: bag.id, faction: 255 };
       }
     }
@@ -1577,7 +1989,7 @@ class IslandRenderer {
         }
         const pt = this.raycastGround(e.clientX, e.clientY);
         if (!pt) return;
-        const hit = this.findEntityNearWorld(pt);
+        const hit = this.findEntityNearWorld(pt, e.clientX, e.clientY);
         soundEngine.click();
         const isHostile = hit && hit.faction !== 0 && (hit.type === "unit" || hit.type === "building");
         this.spawnChevron(pt.x, pt.y, pt.z, isHostile ? 0xef4444 : 0x22c55e, 2.2);
@@ -1661,7 +2073,7 @@ class IslandRenderer {
           // Single click pick
           const pt = this.raycastGround(e.clientX, e.clientY);
           if (pt && this.callbacks.onSingleSelect) {
-            const hit = this.findEntityNearWorld(pt);
+            const hit = this.findEntityNearWorld(pt, e.clientX, e.clientY);
             this.callbacks.onSingleSelect(
               hit ? hit.type : "none",
               hit ? hit.id : 0,

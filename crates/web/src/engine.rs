@@ -57,6 +57,15 @@ impl GameEngine {
         }
     }
 
+    fn pack_monuments(&self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(self.world.map.monuments.len() * 4);
+        for m in &self.world.map.monuments {
+            let y3d = self.world.map.elevation_3d(m.pos);
+            out.extend_from_slice(&[(m.kind as u8) as f32, m.pos.x, y3d, m.pos.y]);
+        }
+        out
+    }
+
     pub fn boot_renderer_if_ready(&mut self) -> bool {
         if self.renderer_booted {
             return true;
@@ -65,11 +74,13 @@ impl GameEngine {
             return false;
         }
         bridge::init_renderer("game-canvas");
+        let mon = self.pack_monuments();
         bridge::init_terrain(
             self.world.map.width,
             self.world.map.height,
             &self.world.map.heights,
             &self.world.map.biomes,
+            &mon,
         );
         if let Some(&sp) = self.world.map.spawn_points.first() {
             bridge::focus_camera(sp.x, sp.y);
@@ -95,11 +106,13 @@ impl GameEngine {
         self.terrain_version += 1;
         bridge::set_build_ghost(-1, false);
         if self.renderer_booted {
+            let mon = self.pack_monuments();
             bridge::init_terrain(
                 self.world.map.width,
                 self.world.map.height,
                 &self.world.map.heights,
                 &self.world.map.biomes,
+                &mon,
             );
             if let Some(&sp) = self.world.map.spawn_points.first() {
                 bridge::focus_camera(sp.x, sp.y);
@@ -130,8 +143,12 @@ impl GameEngine {
         }
 
         // Prune dead selections
-        self.selected_units
-            .retain(|id| self.world.units.iter().any(|u| u.id == *id && u.faction == PLAYER_FACTION));
+        self.selected_units.retain(|id| {
+            self.world
+                .units
+                .iter()
+                .any(|u| u.id == *id && u.faction == PLAYER_FACTION)
+        });
         if let Some(bid) = self.selected_building {
             if !self.world.buildings.iter().any(|b| b.id == bid) {
                 self.selected_building = None;
@@ -161,7 +178,9 @@ impl GameEngine {
         self.mode = mode;
         match mode {
             UiMode::Placing(kind) => {
-                let valid = self.world.is_build_valid(PLAYER_FACTION, kind, self.last_hover);
+                let valid = self
+                    .world
+                    .is_build_valid(PLAYER_FACTION, kind, self.last_hover);
                 bridge::set_build_ghost(kind as i32, valid);
             }
             _ => {
@@ -208,14 +227,7 @@ impl GameEngine {
         self.hud_dirty = true;
     }
 
-    pub fn on_right_click(
-        &mut self,
-        wx: f32,
-        wz: f32,
-        hit_type: &str,
-        id: u32,
-        faction: u8,
-    ) {
+    pub fn on_right_click(&mut self, wx: f32, wz: f32, hit_type: &str, id: u32, faction: u8) {
         if self.selected_units.is_empty() {
             return;
         }
@@ -272,7 +284,9 @@ impl GameEngine {
     pub fn on_build_hover(&mut self, wx: f32, wz: f32) {
         self.last_hover = Vec2::new(wx, wz);
         if let UiMode::Placing(kind) = self.mode {
-            let valid = self.world.is_build_valid(PLAYER_FACTION, kind, self.last_hover);
+            let valid = self
+                .world
+                .is_build_valid(PLAYER_FACTION, kind, self.last_hover);
             bridge::set_build_ghost(kind as i32, valid);
         }
     }
