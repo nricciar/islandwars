@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ISLAND WARS — Survival RTS</title>
+  <link data-trunk rel="css" href="styles/hud.css" />
+  <link data-trunk rel="copy-dir" href="web" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+  <script type="module" src="./web/renderer.js"></script>
+  <link data-trunk rel="rust" href="crates/web/Cargo.toml" />
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+  <div id="marquee-box"></div>
+  <div id="popup-layer"></div>
+  <div id="hud-root"></div>
+</body>
+</html>

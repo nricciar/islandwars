@@ -1,0 +1,775 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use islandwars_sim::commands::PlayerCommand;
+use islandwars_sim::snapshot::HudSnapshot;
+use islandwars_sim::types::*;
+use yew::prelude::*;
+
+use crate::bridge;
+use crate::components::minimap::Minimap;
+use crate::engine::{GameEngine, UiMode};
+
+#[derive(Properties)]
+pub struct HudProps {
+    pub engine: Rc<RefCell<GameEngine>>,
+    pub snap: Rc<HudSnapshot>,
+    pub biomes: Rc<Vec<u8>>,
+    pub terrain_version: u32,
+    pub mode: UiMode,
+    pub paused: bool,
+    pub speed_mult: u8,
+    pub muted: bool,
+    pub on_refresh: Callback<()>,
+}
+
+impl PartialEq for HudProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.snap == other.snap
+            && self.terrain_version == other.terrain_version
+            && self.mode == other.mode
+            && self.paused == other.paused
+            && self.speed_mult == other.speed_mult
+            && self.muted == other.muted
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DockTab {
+    Build,
+    Armory,
+}
+
+#[function_component(Hud)]
+pub fn hud(props: &HudProps) -> Html {
+    let tab = use_state(|| DockTab::Build);
+    let snap = &props.snap;
+    let res = snap.player_resources;
+    let wb = snap.player_wb_tier;
+    let has_tc = snap.player_tc_count > 0;
+    let selected_unit_ids: Vec<EntityId> = snap.selected_units.iter().map(|u| u.id).collect();
+
+    let mins = snap.match_seconds / 60;
+    let secs = snap.match_seconds % 60;
+    let drop_m = snap.next_airdrop_secs / 60;
+    let drop_s = snap.next_airdrop_secs % 60;
+    let day_label = if snap.time_of_day > 0.22 && snap.time_of_day < 0.72 {
+        "☀ DAY"
+    } else if snap.time_of_day >= 0.72 && snap.time_of_day < 0.84 {
+        "🌇 DUSK"
+    } else {
+        "🌙 NIGHT"
+    };
+
+    // Callbacks
+    let on_toggle_speed = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let mut e = eng.borrow_mut();
+            e.speed_mult = if e.speed_mult == 1 { 2 } else { 1 };
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let on_toggle_pause = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let mut e = eng.borrow_mut();
+            e.paused = !e.paused;
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let on_toggle_mute = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let muted = bridge::toggle_audio_mute();
+            let mut e = eng.borrow_mut();
+            e.muted = muted;
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let on_new_wipe = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let seed = (js_sys::Date::now() as u64) ^ 0x5EED_CAFE;
+            eng.borrow_mut().restart(seed);
+            refresh.emit(());
+        })
+    };
+
+    let on_focus_tc = {
+        let eng = props.engine.clone();
+        Callback::from(move |_| {
+            eng.borrow_mut().focus_tc_or_unit();
+        })
+    };
+
+    let on_select_all = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            eng.borrow_mut().select_all_player_units();
+            refresh.emit(());
+        })
+    };
+
+    let on_minimap_pan = Callback::from(move |(wx, wz): (f32, f32)| {
+        bridge::focus_camera(wx, wz);
+    });
+
+    let on_minimap_move = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |(wx, wz): (f32, f32)| {
+            eng.borrow_mut().on_right_click(wx, wz, "ground", 0, 255);
+            refresh.emit(());
+        })
+    };
+
+    let on_recruit = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let mut e = eng.borrow_mut();
+            let near_building_id = e.selected_building;
+            e.world.apply_command(
+                PLAYER_FACTION,
+                PlayerCommand::RecruitSurvivor { near_building_id },
+            );
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let make_place_cb = |kind: BuildingKind| {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let mut e = eng.borrow_mut();
+            let next = if e.mode == UiMode::Placing(kind) {
+                UiMode::Normal
+            } else {
+                UiMode::Placing(kind)
+            };
+            e.set_mode(next);
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let make_role_cb = |role: UnitRole, pref: Option<ResourceKind>| {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        let ids = selected_unit_ids.clone();
+        Callback::from(move |_| {
+            if ids.is_empty() {
+                return;
+            }
+            let mut e = eng.borrow_mut();
+            e.world.apply_command(
+                PLAYER_FACTION,
+                PlayerCommand::SetUnitRole {
+                    unit_ids: ids.clone(),
+                    role,
+                    preferred_resource: pref,
+                },
+            );
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let on_attack_move = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let mut e = eng.borrow_mut();
+            let next = if e.mode == UiMode::AttackMove {
+                UiMode::Normal
+            } else {
+                UiMode::AttackMove
+            };
+            e.set_mode(next);
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let make_weapon_cb = |weapon: WeaponKind| {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        let ids = selected_unit_ids.clone();
+        Callback::from(move |_| {
+            if ids.is_empty() {
+                return;
+            }
+            let mut e = eng.borrow_mut();
+            e.world.apply_command(
+                PLAYER_FACTION,
+                PlayerCommand::CraftWeapon {
+                    unit_ids: ids.clone(),
+                    weapon,
+                },
+            );
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let on_craft_armor = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        let ids = selected_unit_ids.clone();
+        Callback::from(move |_| {
+            let mut e = eng.borrow_mut();
+            e.world.apply_command(
+                PLAYER_FACTION,
+                PlayerCommand::CraftArmor {
+                    unit_ids: ids.clone(),
+                },
+            );
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let on_craft_satchel = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        let ids = selected_unit_ids.clone();
+        Callback::from(move |_| {
+            let mut e = eng.borrow_mut();
+            e.world.apply_command(
+                PLAYER_FACTION,
+                PlayerCommand::CraftSatchel {
+                    unit_ids: ids.clone(),
+                },
+            );
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let on_cancel_mode = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            eng.borrow_mut().set_mode(UiMode::Normal);
+            refresh.emit(());
+        })
+    };
+
+    let on_toggle_auto_expand = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let mut e = eng.borrow_mut();
+            e.world
+                .apply_command(PLAYER_FACTION, PlayerCommand::ToggleAutoExpand);
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let build_options: &[(BuildingKind, &str, bool)] = &[
+        (BuildingKind::Base, "100W • 2x1 -> Compound", true),
+        (BuildingKind::SleepingBag, "60W • +2 Pop Cap", has_tc),
+        (BuildingKind::WatchTower, "90W 60S • Sniper Tower", has_tc),
+        (BuildingKind::WorkbenchT1, "120W 60S 40M 25Sc", has_tc),
+        (BuildingKind::WorkbenchT2, "150W 120S 140M 90Sc", has_tc && wb >= 1),
+    ];
+
+    let can_recruit = has_tc
+        && snap.player_pop < snap.player_pop_cap
+        && res.can_afford(&RECRUIT_COST);
+
+    html! {
+        <div class="hud-shell">
+            // ---- TOP RESOURCE & STATUS BAR ----
+            <div class="top-bar">
+                <div class="panel res-strip">
+                    <span class="brand-tag">{"ISLAND WARS"}</span>
+                    <div class="res-item" title="Wood"><span class="res-dot dot-wood" />{res.wood}</div>
+                    <div class="res-item" title="Stone"><span class="res-dot dot-stone" />{res.stone}</div>
+                    <div class="res-item" title="Metal Ore"><span class="res-dot dot-metal" />{res.metal}</div>
+                    <div class="res-item" title="Scrap (Workbench & High-Tier Gear)"><span class="res-dot dot-scrap" />{res.scrap}</div>
+                    <span class="stat-pill" title="Clan Population / Cap">
+                        {format!("CLAN {}/{}", snap.player_pop, snap.player_pop_cap)}
+                    </span>
+                    <span class={classes!("stat-pill", (!snap.player_upkeep_ok).then_some("warn"))} title="TC Upkeep per 30s">
+                        {format!("UPKEEP {}W {}S", snap.player_upkeep_wood, snap.player_upkeep_stone)}
+                    </span>
+                    <span class="stat-pill">{format!("WB T{}", wb)}</span>
+                    <span class="stat-pill airdrop" title="Next Contested Airdrop at The Dome">
+                        {format!("📦 DROP {}:{:02}", drop_m, drop_s)}
+                    </span>
+                </div>
+
+                <div class="panel top-actions">
+                    <span class="stat-pill">{format!("{} • {:02}:{:02}", day_label, mins, secs)}</span>
+                    <button class="btn" onclick={on_focus_tc} title="Center Camera on Base (Space)">{"Base"}</button>
+                    <button class="btn" onclick={on_select_all} title="Select All Clan Members">{"All"}</button>
+                    <button class={classes!("btn", (props.speed_mult == 2).then_some("active"))} onclick={on_toggle_speed}>
+                        {format!("{}x", props.speed_mult)}
+                    </button>
+                    <button class={classes!("btn", props.paused.then_some("active"))} onclick={on_toggle_pause}>
+                        {if props.paused { "▶" } else { "⏸" }}
+                    </button>
+                    <button class="btn" onclick={on_toggle_mute} title="Toggle Sound FX">
+                        {if props.muted { "🔇" } else { "🔊" }}
+                    </button>
+                    <button class="btn rust" onclick={on_new_wipe.clone()} title="Generate New Procedural Island">{"New Wipe"}</button>
+                </div>
+            </div>
+
+            // ---- ACTIVE MODE BANNER ----
+            {match props.mode {
+                UiMode::Placing(kind) => html! {
+                    <div class="mode-banner">
+                        {format!("PLACING: {} — Left-Click to Build (Shift+Click to Chain) • Right-Click/ESC to Cancel", kind.label())}
+                        <button class="btn" style="margin-left:10px;padding:2px 8px;" onclick={on_cancel_mode.clone()}>{"Cancel"}</button>
+                    </div>
+                },
+                UiMode::AttackMove => html! {
+                    <div class="mode-banner">
+                        {"ATTACK-MOVE MODE — Right-Click anywhere to sweep & engage hostiles"}
+                        <button class="btn" style="margin-left:10px;padding:2px 8px;" onclick={on_cancel_mode}>{"Cancel"}</button>
+                    </div>
+                },
+                UiMode::Normal => html! {},
+            }}
+
+            // ---- RIGHT SIDEBAR: LEADERBOARD, CLAN ROSTER, EVENT FEED ----
+            <div class="right-col">
+                <div class="panel clan-board">
+                    <div class="section-title">
+                        <span>{"WIPE STANDINGS"}</span>
+                        <span>{"Evict All Rivals"}</span>
+                    </div>
+                    {for snap.factions.iter().map(|f| {
+                        let col = match f.id.0 {
+                            0 => "#2dd4bf",
+                            1 => "#ef4444",
+                            _ => "#f59e0b",
+                        };
+                        html! {
+                            <div class={classes!("faction-row", f.eliminated.then_some("eliminated"))}>
+                                <span>
+                                    <span class="faction-swatch" style={format!("background:{}", col)} />
+                                    {&f.name}
+                                </span>
+                                <span style="font-family:var(--font-mono);font-size:11px;color:var(--muted);">
+                                    {if f.eliminated {
+                                        "WIPED".to_string()
+                                    } else {
+                                        let b_lbl = f
+                                            .max_base_stage
+                                            .map(|s| s.short_label())
+                                            .unwrap_or("No Base");
+                                        format!("{} • {}u • {}K", b_lbl, f.unit_count, f.kills)
+                                    }}
+                                </span>
+                            </div>
+                        }
+                    })}
+                </div>
+
+                <div class="panel roster-strip">
+                    <div class="section-title">
+                        <span>{format!("CLAN ROSTER ({})", snap.clan_roster.len())}</span>
+                        <span>{"Click to Focus"}</span>
+                    </div>
+                    <div class="roster-grid">
+                        {for snap.clan_roster.iter().map(|u| {
+                            let is_sel = selected_unit_ids.contains(&u.id);
+                            let uid = u.id;
+                            let eng = props.engine.clone();
+                            let refresh = props.on_refresh.clone();
+                            let onclick = Callback::from(move |_| {
+                                eng.borrow_mut().select_roster_unit(uid, true);
+                                refresh.emit(());
+                            });
+                            let role_tag = match u.role {
+                                UnitRole::Gatherer => "⛏",
+                                UnitRole::Guard => "🛡",
+                                UnitRole::Roamer => "⚔",
+                                UnitRole::Idle => "•",
+                            };
+                            html! {
+                                <div class={classes!("roster-chip", is_sel.then_some("selected"))} onclick={onclick}>
+                                    <span>{role_tag}</span>
+                                    <span>{&u.name}</span>
+                                </div>
+                            }
+                        })}
+                    </div>
+                </div>
+
+                <div class="panel event-feed">
+                    <div class="section-title">
+                        <span>{"ISLAND LOG"}</span>
+                        <span>{"Click to Jump"}</span>
+                    </div>
+                    {for snap.events.iter().map(|ev| {
+                        let cls = match ev.severity {
+                            EventSeverity::Good => "good",
+                            EventSeverity::Warn => "warn",
+                            EventSeverity::Danger => "danger",
+                            EventSeverity::Info => "",
+                        };
+                        let pos = ev.pos;
+                        let onclick = Callback::from(move |_| {
+                            if let Some(p) = pos {
+                                bridge::focus_camera(p.x, p.y);
+                            }
+                        });
+                        html! {
+                            <div class={classes!("event-item", cls)} onclick={onclick}>
+                                {&ev.text}
+                            </div>
+                        }
+                    })}
+                </div>
+            </div>
+
+            // ---- CONTROLS QUICK HINT ----
+            <div class="hint-strip">
+                {"WASD Pan • Scroll Zoom • Q/E or Mid-Drag Orbit • Drag Box Select • Right-Click Gather/Move/Raid • Space Base"}
+            </div>
+
+            // ---- BOTTOM BAR: MINIMAP + COMMAND DOCK ----
+            <div class="bottom-bar">
+                <Minimap
+                    biomes={props.biomes.clone()}
+                    terrain_version={props.terrain_version}
+                    snap={props.snap.clone()}
+                    on_pan={on_minimap_pan}
+                    on_command_move={on_minimap_move}
+                />
+
+                <div class="panel command-dock">
+                    // LEFT: SELECTED UNITS OR BUILDING INSPECTOR
+                    <div class="sel-panel">
+                        {if !snap.selected_units.is_empty() {
+                            html! {
+                                <>
+                                    <div class="section-title">
+                                        <span>{format!("SQUAD SELECTED ({})", snap.selected_units.len())}</span>
+                                        <span>{"Right-Click World to Order"}</span>
+                                    </div>
+                                    <div class="sel-cards">
+                                        {for snap.selected_units.iter().take(6).map(|u| {
+                                            let pct = ((u.hp / u.max_hp) * 100.0).clamp(0.0, 100.0);
+                                            html! {
+                                                <div class="unit-card">
+                                                    <div style="display:flex;justify-content:space-between;font-weight:700;">
+                                                        <span>{&u.name}</span>
+                                                        <span style="color:var(--cyan);">{u.weapon.label()}</span>
+                                                    </div>
+                                                    <div class="unit-hp-track">
+                                                        <div class="unit-hp-fill" style={format!("width:{:.0}%", pct)} />
+                                                    </div>
+                                                    <div style="font-size:10px;color:var(--muted);display:flex;justify-content:space-between;">
+                                                        <span>{&u.status_label}</span>
+                                                        <span>{format!("{}{}", if u.has_armor { "🛡 " } else { "" }, if u.satchels > 0 { format!("💣x{}", u.satchels) } else { String::new() })}</span>
+                                                    </div>
+                                                </div>
+                                            }
+                                        })}
+                                    </div>
+                                    <div class="btn-row">
+                                        <button class="btn" onclick={make_role_cb(UnitRole::Gatherer, None)} title="Auto-gather nearest resources & haul to TC">{"⛏ Gather"}</button>
+                                        <button class="btn" onclick={make_role_cb(UnitRole::Gatherer, Some(ResourceKind::Scrap))} title="Send gatherers to harvest Scrap for tech">{"⚙ Scrap"}</button>
+                                        <button class="btn" onclick={make_role_cb(UnitRole::Guard, None)} title="Patrol & defend your Tool Cupboard">{"🛡 Guard"}</button>
+                                        <button class="btn" onclick={make_role_cb(UnitRole::Roamer, None)} title="Manual combat/raid squad">{"⚔ Roamer"}</button>
+                                        <button class={classes!("btn", "rust", (props.mode == UiMode::AttackMove).then_some("active"))} onclick={on_attack_move} title="Attack-Move (F)">{"🎯 Atk-Move"}</button>
+                                    </div>
+                                </>
+                            }
+                        } else if let Some(b) = &snap.selected_building {
+                            let bid = b.id;
+                            let is_mine = b.faction == PLAYER_FACTION;
+                            let pct = ((b.hp / b.max_hp) * 100.0).clamp(0.0, 100.0);
+                            let can_afford_up = b
+                                .next_tier_cost
+                                .as_ref()
+                                .map(|c| {
+                                    res.can_afford(c)
+                                        && (b.kind == BuildingKind::Base
+                                            || b.tier != BuildingTier::Stone
+                                            || wb >= 1)
+                                })
+                                .unwrap_or(false);
+                            let on_upgrade = {
+                                let eng = props.engine.clone();
+                                let refresh = props.on_refresh.clone();
+                                Callback::from(move |_| {
+                                    let mut e = eng.borrow_mut();
+                                    e.world.apply_command(
+                                        PLAYER_FACTION,
+                                        PlayerCommand::UpgradeBuilding { building_id: bid },
+                                    );
+                                    e.hud_dirty = true;
+                                    drop(e);
+                                    refresh.emit(());
+                                })
+                            };
+                            let on_repair = {
+                                let eng = props.engine.clone();
+                                let refresh = props.on_refresh.clone();
+                                Callback::from(move |_| {
+                                    let mut e = eng.borrow_mut();
+                                    e.world.apply_command(
+                                        PLAYER_FACTION,
+                                        PlayerCommand::RepairBuilding { building_id: bid },
+                                    );
+                                    e.hud_dirty = true;
+                                    drop(e);
+                                    refresh.emit(());
+                                })
+                            };
+                            let has_peaks = b.kind == BuildingKind::Base
+                                && b.base_stage.defense_stats().is_some();
+                            html! {
+                                <>
+                                    <div class="section-title">
+                                        <span>{format!("{} — {}", b.kind.label(), b.tier_label)}</span>
+                                        <span>{if is_mine { "YOUR BASE" } else { "RIVAL BASE" }}</span>
+                                    </div>
+                                    <div class="unit-card">
+                                        <div style="display:flex;justify-content:space-between;">
+                                            <span>{format!("HP: {:.0} / {:.0}", b.hp, b.max_hp)}</span>
+                                            {if b.decaying {
+                                                html! { <span style="color:var(--red);">{"DECAYING!"}</span> }
+                                            } else if has_peaks {
+                                                html! { <span style="color:var(--cyan);">{"ROOF PEAKS ACTIVE"}</span> }
+                                            } else {
+                                                html! {}
+                                            }}
+                                        </div>
+                                        <div class="unit-hp-track">
+                                            <div class="unit-hp-fill" style={format!("width:{:.0}%", pct)} />
+                                        </div>
+                                    </div>
+                                    {if is_mine {
+                                        html! {
+                                            <div class="btn-row">
+                                                {if let (Some(next_lbl), Some(cost)) = (&b.next_upgrade_label, &b.next_tier_cost) {
+                                                    html! {
+                                                        <button class="btn" disabled={!can_afford_up} onclick={on_upgrade}>
+                                                            {format!("⬆ Evolve {} ({})", next_lbl, cost.short_label())}
+                                                        </button>
+                                                    }
+                                                } else {
+                                                    html! {}
+                                                }}
+                                                <button class="btn" disabled={b.hp >= b.max_hp - 1.0} onclick={on_repair}>
+                                                    {"🔧 Repair"}
+                                                </button>
+                                            </div>
+                                        }
+                                    } else {
+                                        html! {
+                                            <div style="font-size:11px;color:var(--muted);">
+                                                {"Equip Satchel Charges at Workbench T1 and right-click this base with raiders to breach it!"}
+                                            </div>
+                                        }
+                                    }}
+                                </>
+                            }
+                        } else {
+                            html! {
+                                <div style="display:flex;flex-direction:column;justify-content:center;height:100%;color:var(--muted);font-size:12px;gap:6px;">
+                                    <div style="font-weight:700;color:var(--text);">{"No Units Selected"}</div>
+                                    <div>{"• Drop a starter Base (B) — it auto-evolves from Wood 2x1 up to an Armored Compound!"}</div>
+                                    <div>{"• Gatherers & home units automatically defend when shot at or when bots raid your base."}</div>
+                                    <div>{"• Contest Airdrops at The Dome for Scrap, Rifles & Satchels!"}</div>
+                                </div>
+                            }
+                        }}
+                    </div>
+
+                    // RIGHT: BUILD / ARMORY & RECRUITMENT DOCK
+                    <div class="build-panel">
+                        <div style="display:flex;justify-content:space-between;align-items:center;">
+                            <div class="tabs">
+                                <button
+                                    class={classes!("btn", (*tab == DockTab::Build).then_some("active"))}
+                                    onclick={{
+                                        let tab = tab.clone();
+                                        Callback::from(move |_| tab.set(DockTab::Build))
+                                    }}
+                                >
+                                    {"🏗 Base & Build"}
+                                </button>
+                                <button
+                                    class={classes!("btn", (*tab == DockTab::Armory).then_some("active"))}
+                                    onclick={{
+                                        let tab = tab.clone();
+                                        Callback::from(move |_| tab.set(DockTab::Armory))
+                                    }}
+                                >
+                                    {"🔫 Armory & Raid Gear"}
+                                </button>
+                            </div>
+                            <button
+                                class="btn rust"
+                                disabled={!can_recruit}
+                                onclick={on_recruit}
+                                title="Spawn a new clan member at your Sleeping Bag or TC (80 Wood, 40 Stone)"
+                            >
+                                {"+ Recruit (80W 40S)"}
+                            </button>
+                        </div>
+
+                        {if *tab == DockTab::Build {
+                            let next_base_hint = match (&snap.player_next_base_label, &snap.player_next_base_cost) {
+                                (Some(lbl), Some(c)) => format!("Next: {} ({})", lbl, c.short_label()),
+                                _ if has_tc => "Max Armored Fortress!".to_string(),
+                                _ => "Place Base first".to_string(),
+                            };
+                            html! {
+                                <div class="build-grid">
+                                    {for build_options.iter().map(|&(kind, cost_txt, prereq)| {
+                                        let affordable = prereq && res.can_afford(&kind.cost());
+                                        let active = props.mode == UiMode::Placing(kind);
+                                        html! {
+                                            <button
+                                                class={classes!("btn", "build-btn", active.then_some("active"))}
+                                                disabled={!affordable}
+                                                onclick={make_place_cb(kind)}
+                                            >
+                                                <span class="b-title">{kind.label()}</span>
+                                                <span class="b-cost">{cost_txt}</span>
+                                            </button>
+                                        }
+                                    })}
+                                    <button
+                                        class={classes!("btn", "build-btn", snap.player_auto_expand.then_some("active"))}
+                                        onclick={on_toggle_auto_expand}
+                                        title="Automatically evolve your Base from Wood 2x1 -> Stone 2x2 -> Roof Peaks -> Compound -> Armored Fortress as you gather"
+                                    >
+                                        <span class="b-title">
+                                            {if snap.player_auto_expand { "⚡ Auto-Expand: ON" } else { "⏸ Auto-Expand: OFF" }}
+                                        </span>
+                                        <span class="b-cost">{next_base_hint}</span>
+                                    </button>
+                                </div>
+                            }
+                        } else {
+                            let has_sel = !selected_unit_ids.is_empty();
+                            html! {
+                                <div class="build-grid">
+                                    <button
+                                        class="btn build-btn"
+                                        disabled={!has_sel || !res.can_afford(&WeaponKind::Bow.craft_cost())}
+                                        onclick={make_weapon_cb(WeaponKind::Bow)}
+                                    >
+                                        <span class="b-title">{"🏹 Hunting Bow"}</span>
+                                        <span class="b-cost">{"50W • No WB"}</span>
+                                    </button>
+                                    <button
+                                        class="btn build-btn"
+                                        disabled={!has_sel || wb < 1 || !res.can_afford(&WeaponKind::Revolver.craft_cost())}
+                                        onclick={make_weapon_cb(WeaponKind::Revolver)}
+                                    >
+                                        <span class="b-title">{"🔫 Revolver (T1)"}</span>
+                                        <span class="b-cost">{"40W 50M 25Sc"}</span>
+                                    </button>
+                                    <button
+                                        class="btn build-btn rust"
+                                        disabled={!has_sel || wb < 1 || !res.can_afford(&SATCHEL_COST)}
+                                        onclick={on_craft_satchel}
+                                    >
+                                        <span class="b-title">{"💣 Satchel Charge (T1)"}</span>
+                                        <span class="b-cost">{"30W 60S 45M 25Sc"}</span>
+                                    </button>
+                                    <button
+                                        class="btn build-btn"
+                                        disabled={!has_sel || wb < 1 || !res.can_afford(&ARMOR_COST)}
+                                        onclick={on_craft_armor}
+                                    >
+                                        <span class="b-title">{"🛡 Road Sign Armor (T1)"}</span>
+                                        <span class="b-cost">{"75M 30Sc • +75 HP"}</span>
+                                    </button>
+                                    <button
+                                        class="btn build-btn"
+                                        disabled={!has_sel || wb < 2 || !res.can_afford(&WeaponKind::SemiAutoRifle.craft_cost())}
+                                        onclick={make_weapon_cb(WeaponKind::SemiAutoRifle)}
+                                    >
+                                        <span class="b-title">{"🎯 SAR Rifle (T2)"}</span>
+                                        <span class="b-cost">{"120M 65Sc"}</span>
+                                    </button>
+                                    <button
+                                        class="btn build-btn rust"
+                                        disabled={!has_sel || wb < 2 || !res.can_afford(&WeaponKind::AssaultRifle.craft_cost())}
+                                        onclick={make_weapon_cb(WeaponKind::AssaultRifle)}
+                                    >
+                                        <span class="b-title">{"🔥 AK-47 (T2)"}</span>
+                                        <span class="b-cost">{"220M 140Sc"}</span>
+                                    </button>
+                                </div>
+                            }
+                        }}
+                    </div>
+                </div>
+            </div>
+
+            // ---- VICTORY / DEFEAT MODAL ----
+            {if snap.outcome != MatchOutcome::Ongoing {
+                let is_win = snap.outcome == MatchOutcome::Victory;
+                let pf = snap.factions.first();
+                html! {
+                    <div class="outcome-overlay">
+                        <div class={classes!("outcome-card", (!is_win).then_some("defeat"))}>
+                            <h1 style={if is_win { "color:var(--cyan);" } else { "color:var(--red);" }}>
+                                {if is_win { "WIPE VICTORY!" } else { "CLAN WIPED" }}
+                            </h1>
+                            <p>
+                                {if is_win {
+                                    "You evicted every rival clan and conquered the island!"
+                                } else {
+                                    "Your Tool Cupboard and clan fell to the island rivals. Ready for revenge?"
+                                }}
+                            </p>
+                            {if let Some(f) = pf {
+                                html! {
+                                    <div style="display:flex;justify-content:center;gap:12px;margin-bottom:20px;">
+                                        <span class="stat-pill">{format!("Time {:02}:{:02}", mins, secs)}</span>
+                                        <span class="stat-pill">{format!("Kills {}", f.kills)}</span>
+                                        <span class="stat-pill">{format!("Razed {}", f.buildings_razed)}</span>
+                                    </div>
+                                }
+                            } else {
+                                html! {}
+                            }}
+                            <button class="btn rust" style="padding:10px 24px;font-size:14px;" onclick={on_new_wipe}>
+                                {"Start Fresh Wipe"}
+                            </button>
+                        </div>
+                    </div>
+                }
+            } else {
+                html! {}
+            }}
+        </div>
+    }
+}
