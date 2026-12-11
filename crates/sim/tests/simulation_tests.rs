@@ -55,11 +55,22 @@ fn test_island_monuments_and_pathfinding() {
         );
     }
 
-    let oil_rig = world.map.monument_pos(MonumentKind::OilRig).unwrap();
-    assert!(
-        world.map.is_water_world(oil_rig),
-        "Offshore Oil Rig must be in ocean water"
-    );
+    for seed in [1337_u64, 42, 999, 2026, 77777, 123456] {
+        let w = SimWorld::new(seed);
+        let rig = w.map.monument_pos(MonumentKind::OilRig).unwrap();
+        assert!(w.map.is_water_world(rig), "Oil Rig must be in ocean water");
+        for i in 0..8 {
+            let a = (i as f32 / 8.0) * std::f32::consts::TAU;
+            let around = Vec2::new(rig.x + a.cos() * 19.0, rig.y + a.sin() * 19.0);
+            if around.x > 4.0 && around.y > 4.0 && around.x < 252.0 && around.y < 252.0 {
+                assert!(
+                    w.map.is_water_world(around),
+                    "Oil Rig on seed {} must sit far out in deep ocean!",
+                    seed
+                );
+            }
+        }
+    }
 
     // Verify Bradley APC spawned at Launch Site
     assert!(

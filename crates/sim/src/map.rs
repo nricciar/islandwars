@@ -374,21 +374,54 @@ impl IslandMap {
         Vec2::new(cx + angle.cos() * 34.0, cy + angle.sin() * 34.0)
     }
 
+    fn is_deep_open_ocean(&self, p: Vec2, clearance: f32) -> bool {
+        if p.x < 16.0 || p.y < 16.0 || p.x > WORLD_SIZE - 16.0 || p.y > WORLD_SIZE - 16.0 {
+            return false;
+        }
+        if self.height_at_world(p) >= WATER_LEVEL - 0.05 {
+            return false;
+        }
+        for ring in [clearance * 0.45, clearance * 0.75, clearance] {
+            for i in 0..8 {
+                let a = (i as f32 / 8.0) * std::f32::consts::TAU;
+                let s = Vec2::new(p.x + a.cos() * ring, p.y + a.sin() * ring);
+                // Ignore points outside the map border (ocean continues beyond map edge)
+                if s.x < 2.0 || s.y < 2.0 || s.x > WORLD_SIZE - 2.0 || s.y > WORLD_SIZE - 2.0 {
+                    continue;
+                }
+                if self.height_at_world(s) >= WATER_LEVEL - 0.03 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn find_offshore_spot(&self, angle: f32) -> Vec2 {
         let cx = WORLD_SIZE * 0.5;
         let cy = WORLD_SIZE * 0.5;
-        for r in (96..=118).step_by(3) {
-            let p = Vec2::new(cx + angle.cos() * r as f32, cy + angle.sin() * r as f32);
-            if p.x > 16.0
-                && p.y > 16.0
-                && p.x < WORLD_SIZE - 16.0
-                && p.y < WORLD_SIZE - 16.0
-                && self.is_water_world(p)
-            {
-                return p;
+        // Search deep-ocean corners & requested direction from FURTHEST out inward so the rig sits far offshore!
+        let candidate_angles = [
+            angle,
+            std::f32::consts::FRAC_PI_4,
+            3.0 * std::f32::consts::FRAC_PI_4,
+            5.0 * std::f32::consts::FRAC_PI_4,
+            7.0 * std::f32::consts::FRAC_PI_4,
+        ];
+        let mut best: Option<(f32, Vec2)> = None;
+        for &ang in &candidate_angles {
+            for r in (120..=158).rev().step_by(4) {
+                let p = Vec2::new(cx + ang.cos() * r as f32, cy + ang.sin() * r as f32);
+                if self.is_deep_open_ocean(p, 20.0) {
+                    let score = r as f32;
+                    if best.map(|(bs, _)| score > bs).unwrap_or(true) {
+                        best = Some((score, p));
+                    }
+                    break;
+                }
             }
         }
-        Vec2::new(28.0, 28.0)
+        best.map(|(_, p)| p).unwrap_or(Vec2::new(22.0, 22.0))
     }
 
     fn find_coastal_spawn(&self, angle: f32) -> Vec2 {
