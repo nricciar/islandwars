@@ -600,8 +600,9 @@ impl IslandMap {
             }
         };
 
-        if !tile_ok(gx, gz) {
-            if let Some((nx, nz)) = self.nearest_domain_tile(gx, gz, 12, domain) {
+        let goal_blocked = domain == MoveDomain::Land && blocked[gz * self.width + gx];
+        if !tile_ok(gx, gz) || goal_blocked {
+            if let Some((nx, nz)) = self.nearest_passable_tile(gx, gz, 12, domain, blocked, start) {
                 gx = nx;
                 gz = nz;
             } else {
@@ -611,13 +612,14 @@ impl IslandMap {
 
         let target_world = Self::grid_to_world(gx, gz);
         if self.line_clear_domain(start, target_world, blocked, domain) {
-            return vec![
-                if domain == MoveDomain::Land && self.is_walkable_world(goal) {
-                    goal
-                } else {
-                    target_world
-                },
-            ];
+            return vec![if domain == MoveDomain::Land
+                && !goal_blocked
+                && self.is_walkable_world(goal)
+            {
+                goal
+            } else {
+                target_world
+            }];
         }
 
         let total = self.width * self.height;
@@ -682,6 +684,20 @@ impl IslandMap {
                 if !tile_ok(nux, nuz) {
                     continue;
                 }
+                // Prevent diagonal corner-cutting across water/blocked shoreline tiles so
+                // continuous world movement never snags on bilinear water edges!
+                if dx != 0 && dz != 0 {
+                    let ox = (cx as isize + dx) as usize;
+                    let oz = (cz as isize + dz) as usize;
+                    if !tile_ok(ox, cz) || !tile_ok(cx, oz) {
+                        continue;
+                    }
+                    if domain == MoveDomain::Land
+                        && (blocked[cz * self.width + ox] || blocked[oz * self.width + cx])
+                    {
+                        continue;
+                    }
+                }
                 let nidx = nuz * self.width + nux;
                 if domain == MoveDomain::Land && nidx != goal_idx && blocked[nidx] {
                     continue;
@@ -706,11 +722,23 @@ impl IslandMap {
         }
         rev.reverse();
 
+        // Safe waypoint thinning: only drop an intermediate point if the chord is completely clear!
         if rev.len() > 2 {
-            let mut thinned = Vec::with_capacity(rev.len() / 2 + 2);
-            for (i, &wp) in rev.iter().enumerate() {
-                if i % 2 == 0 || i == rev.len() - 1 {
-                    thinned.push(wp);
+            let mut thinned = Vec::with_capacity(rev.len());
+            thinned.push(rev[0]);
+            let mut i = 0;
+            while i + 2 < rev.len() {
+                if self.line_clear_domain(rev[i], rev[i + 2], blocked, domain) {
+                    thinned.push(rev[i + 2]);
+                    i += 2;
+                } else {
+                    thinned.push(rev[i + 1]);
+                    i += 1;
+                }
+            }
+            if let Some(&last) = rev.last() {
+                if thinned.last().copied() != Some(last) {
+                    thinned.push(last);
                 }
             }
             thinned
@@ -721,19 +749,22 @@ impl IslandMap {
 
     fn line_clear_domain(&self, a: Vec2, b: Vec2, blocked: &[bool], domain: MoveDomain) -> bool {
         let dist = a.dist(b);
-        let steps = (dist / 1.2).ceil().max(1.0) as usize;
+        let steps = (dist / 1.0).ceil().max(1.0) as usize;
         for i in 1..steps {
             let t = i as f32 / steps as f32;
             let p = Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
             let (gx, gz) = Self::world_to_grid(p);
             match domain {
                 MoveDomain::Land => {
-                    if !self.is_walkable_grid(gx, gz) || blocked[gz * self.width + gx] {
+                    if !self.is_walkable_world(p)
+                        || !self.is_walkable_grid(gx, gz)
+                        || blocked[gz * self.width + gx]
+                    {
                         return false;
                     }
                 }
                 MoveDomain::Water => {
-                    if !self.is_water_grid(gx, gz) {
+                    if !self.is_water_world(p) || !self.is_water_grid(gx, gz) {
                         return false;
                     }
                 }
@@ -743,16 +774,23 @@ impl IslandMap {
         true
     }
 
-    fn nearest_domain_tile(
+    fn nearest_passable_tile(
         &self,
         gx: usize,
         gz: usize,
         radius: isize,
         domain: MoveDomain,
+        blocked: &[bool],
+        prefer_toward: Vec2,
     ) -> Option<(usize, usize)> {
+        let goal_world = Self::grid_to_world(gx, gz);
         for r in 1..=radius {
+            let mut best: Option<(f32, usize, usize)> = None;
             for dz in -r..=r {
                 for dx in -r..=r {
+                    if dx.abs().max(dz.abs()) != r {
+                        continue;
+                    }
                     let nx = gx as isize + dx;
                     let nz = gz as isize + dz;
                     if nx >= 1
@@ -762,16 +800,31 @@ impl IslandMap {
                     {
                         let ux = nx as usize;
                         let uz = nz as usize;
+                        let wp = Self::grid_to_world(ux, uz);
                         let ok = match domain {
-                            MoveDomain::Land => self.is_walkable_grid(ux, uz),
-                            MoveDomain::Water => self.is_water_grid(ux, uz),
+                            MoveDomain::Land => {
+                                self.is_walkable_grid(ux, uz)
+                                    && self.is_walkable_world(wp)
+                                    && !blocked[uz * self.width + ux]
+                            }
+                            MoveDomain::Water => {
+                                self.is_water_grid(ux, uz) && self.is_water_world(wp)
+                            }
                             MoveDomain::Air => true,
                         };
                         if ok {
-                            return Some((ux, uz));
+                            // Prefer tiles closest to the goal, breaking ties toward the approaching unit
+                            // so returning gatherers approach their own side of a coastal Base!
+                            let score = wp.dist(goal_world) + wp.dist(prefer_toward) * 0.15;
+                            if best.map(|(bs, _, _)| score < bs).unwrap_or(true) {
+                                best = Some((score, ux, uz));
+                            }
                         }
                     }
                 }
+            }
+            if let Some((_, bx, bz)) = best {
+                return Some((bx, bz));
             }
         }
         None

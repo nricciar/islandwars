@@ -7,6 +7,13 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
     let mut pending_damage_units: Vec<(EntityId, FactionId, Option<EntityId>, f32)> = Vec::new();
     let mut pending_damage_buildings: Vec<(EntityId, FactionId, f32)> = Vec::new();
 
+    let is_night = world.is_night();
+    let brutal_boss_mult = if world.difficulty == Difficulty::Brutal {
+        1.25
+    } else {
+        1.0
+    };
+
     // 1. Units, Vehicles & Bosses attacking
     let unit_count = world.units.len();
     for i in 0..unit_count {
@@ -54,8 +61,8 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
                         vel: dir.scale(34.0),
                         target_pos: tpos,
                         target_id: Some(tid),
-                        damage: 34.0,
-                        building_damage: 45.0,
+                        damage: 34.0 * brutal_boss_mult,
+                        building_damage: 45.0 * brutal_boss_mult,
                         splash_radius: 4.5,
                         ttl_ticks: 40,
                     });
@@ -110,30 +117,42 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
 
         let weapon = world.units[i].weapon;
         let satchels = world.units[i].satchels;
-        let dmg_mult = if world.faction_has_perk(faction, ClanPerk::IncendiaryAmmo) {
-            1.30
+        let night_ambush = if is_night && kind == UnitKind::Survivor {
+            1.15
         } else {
             1.0
         };
+        let dmg_mult = (if world.faction_has_perk(faction, ClanPerk::IncendiaryAmmo) {
+            1.30
+        } else {
+            1.0
+        }) * night_ambush;
 
         let unit_target = world
             .units
             .iter()
             .find(|u| u.id == target_id && u.faction != faction)
-            .map(|u| (u.pos, 0.9_f32, false, u.kind.hover_altitude()));
+            .map(|u| (u.pos, 0.9_f32, false, Some(u.kind)));
         let target_info = unit_target.or_else(|| {
             world
                 .buildings
                 .iter()
                 .find(|b| b.id == target_id && b.faction != faction)
-                .map(|b| (b.pos, b.kind.footprint_radius(), true, 1.5))
+                .map(|b| (b.pos, b.kind.footprint_radius(), true, None))
         });
 
-        let Some((tpos, target_rad, is_building, _target_alt)) = target_info else {
+        let Some((tpos, target_rad, is_building, target_unit_kind)) = target_info else {
             world.units[i].order = UnitOrder::None;
             world.units[i].path.clear();
             continue;
         };
+
+        // Melee / non-AA units cannot chase flying aircraft
+        if target_unit_kind.is_some_and(|tk| tk.is_flying()) && !world.units[i].can_hit_air() {
+            world.units[i].order = UnitOrder::None;
+            world.units[i].path.clear();
+            continue;
+        }
 
         let dist = upos.dist(tpos);
         let use_satchel = kind == UnitKind::Survivor && is_building && satchels > 0;
@@ -143,6 +162,17 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
         } else {
             base_range + target_rad
         };
+
+        // Ground units break off chasing the fast Patrol Helicopter once it flies out of firing range
+        // (Minicopters can still dogfight & pursue it across the sky!).
+        if target_unit_kind == Some(UnitKind::PatrolHeli)
+            && !kind.is_flying()
+            && dist > effective_range + 4.5
+        {
+            world.units[i].order = UnitOrder::None;
+            world.units[i].path.clear();
+            continue;
+        }
 
         if dist <= effective_range {
             world.units[i].path.clear();
@@ -331,9 +361,14 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
         }
     }
 
-    // 2. Automated Building Defenses: WatchTowers, Evolved Base Roof Peaks, AND SAM SITES!
+    // 2. Automated Building Defenses: WatchTowers, Evolved Base Roof Peaks, Auto-Turrets & SAM Sites!
+    // Night Raid Stealth: At night, ground turrets/watchtowers/roof peaks suffer -30% detection range!
+    let night_turret_mult = if is_night { 0.70 } else { 1.0 };
     let b_count = world.buildings.len();
     for bi in 0..b_count {
+        if world.buildings[bi].raid_block_ticks > 0 {
+            world.buildings[bi].raid_block_ticks -= 1;
+        }
         if world.buildings[bi].attack_cd > 0 {
             world.buildings[bi].attack_cd -= 1;
         }
@@ -345,12 +380,12 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
         let bpos = world.buildings[bi].pos;
         let bfaction = world.buildings[bi].faction;
 
-        // SAM SITE: Long-range homing missiles against enemy Minicopters, Balloons & Patrol Heli!
+        // SAM SITE: Balanced anti-air deterrent vs Minicopters, Balloons & Patrol Heli!
         if bkind == BuildingKind::SamSite {
             let air_target = world
                 .units
                 .iter()
-                .filter(|u| u.faction != bfaction && u.kind.is_flying() && u.pos.dist(bpos) <= 38.0)
+                .filter(|u| u.faction != bfaction && u.kind.is_flying() && u.pos.dist(bpos) <= 28.0)
                 .min_by(|a, b| {
                     a.pos
                         .dist_sq(bpos)
@@ -360,7 +395,7 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
                 .map(|u| (u.id, u.pos, u.kind.hover_altitude()));
 
             if let Some((tid, tpos, talt)) = air_target {
-                world.buildings[bi].attack_cd = 20;
+                world.buildings[bi].attack_cd = 34;
                 let dir = tpos.sub(bpos).normalize();
                 let pid = world.alloc_id();
                 world.projectiles.push(Projectile {
@@ -370,10 +405,10 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
                     kind: ProjectileKind::Missile,
                     pos: bpos,
                     altitude: (talt * 0.7).max(4.0),
-                    vel: dir.scale(48.0),
+                    vel: dir.scale(44.0),
                     target_pos: tpos,
                     target_id: Some(tid),
-                    damage: 72.0,
+                    damage: 38.0,
                     building_damage: 10.0,
                     splash_radius: 0.0,
                     ttl_ticks: 40,
@@ -383,10 +418,56 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
             continue;
         }
 
+        // AUTO-TURRET: Ground counterpart to the SAM Site! Rapid-fire suppressive defense vs ground threats!
+        if bkind == BuildingKind::AutoTurret {
+            let eff_range = 19.0 * night_turret_mult;
+            let ground_target = world
+                .units
+                .iter()
+                .filter(|u| {
+                    u.faction != bfaction && !u.kind.is_flying() && u.pos.dist(bpos) <= eff_range
+                })
+                .min_by(|a, b| {
+                    a.pos
+                        .dist_sq(bpos)
+                        .partial_cmp(&b.pos.dist_sq(bpos))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|u| (u.id, u.pos));
+
+            if let Some((tid, tpos)) = ground_target {
+                world.buildings[bi].attack_cd = 10;
+                let dir = tpos.sub(bpos).normalize();
+                let pid = world.alloc_id();
+                world.projectiles.push(Projectile {
+                    id: pid,
+                    faction: bfaction,
+                    attacker_unit_id: None,
+                    kind: ProjectileKind::Bullet,
+                    pos: bpos,
+                    altitude: 1.8,
+                    vel: dir.scale(56.0),
+                    target_pos: tpos,
+                    target_id: Some(tid),
+                    damage: 14.0,
+                    building_damage: 8.0,
+                    splash_radius: 0.0,
+                    ttl_ticks: 26,
+                });
+                world.push_fx(FxKind::Muzzle, bpos, 3, bfaction.0);
+            }
+            continue;
+        }
+
         let defense_params: Option<(f32, f32, u16)> = match bkind {
             BuildingKind::WatchTower => {
                 let btier = world.buildings[bi].tier;
-                Some((19.5, 18.0 + (btier as u8 as f32) * 7.0, 14))
+                let dmg = match btier {
+                    BuildingTier::Wood => 12.0,
+                    BuildingTier::Stone => 16.0,
+                    BuildingTier::Metal => 21.0,
+                };
+                Some((17.0 * night_turret_mult, dmg, 24))
             }
             BuildingKind::Base => {
                 world.buildings[bi]
@@ -399,7 +480,7 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
                             } else {
                                 c
                             };
-                        (r, d, fast_cd.max(6))
+                        (r * night_turret_mult, d, fast_cd.max(8))
                     })
             }
             _ => None,
@@ -516,16 +597,24 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
     let mut dead_units: Vec<(Unit, FactionId)> = Vec::new();
     let mut retaliations: Vec<(EntityId, FactionId, Vec2, EntityId)> = Vec::new();
 
-    // Check any units killed by Armored Car roadkill during movement
-    let roadkill_dead: Vec<Unit> = world
+    // Check any units killed by Armored Car roadkill during movement or lethal radiation
+    let pre_dead: Vec<Unit> = world
         .units
         .iter()
         .filter(|u| u.hp <= 0.0)
         .cloned()
         .collect();
-    for u in roadkill_dead {
-        dead_units.push((u, NEUTRAL_FACTION));
+    for u in pre_dead {
+        let killer = u.last_hit_by.map(|(f, _)| f).unwrap_or(NEUTRAL_FACTION);
+        dead_units.push((u, killer));
     }
+
+    let heli_ids: Vec<EntityId> = world
+        .units
+        .iter()
+        .filter(|u| u.kind == UnitKind::PatrolHeli)
+        .map(|u| u.id)
+        .collect();
 
     for (uid, attacker_faction, attacker_unit_id, dmg) in pending_damage_units {
         if let Some(u) = world.units.iter_mut().find(|u| u.id == uid) {
@@ -533,13 +622,20 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
                 continue;
             }
             u.hp -= dmg;
+            u.recent_hit_cd = 120;
+            u.last_hit_by = Some((attacker_faction, attacker_unit_id));
             if u.hp <= 0.0 {
                 dead_units.push((u.clone(), attacker_faction));
             } else if let Some(aid) = attacker_unit_id {
+                let attacking_heli =
+                    matches!(u.order, UnitOrder::AttackEntity(tid) if heli_ids.contains(&tid));
                 let should_retaliate = matches!(
                     u.order,
-                    UnitOrder::None | UnitOrder::Gather(_) | UnitOrder::ReturnToTc
-                );
+                    UnitOrder::None
+                        | UnitOrder::Gather(_)
+                        | UnitOrder::ReturnToTc
+                        | UnitOrder::Build(_)
+                ) || (attacking_heli && !attacker_faction.is_npc_hazard());
                 if should_retaliate {
                     retaliations.push((u.id, u.faction, u.pos, aid));
                 }
@@ -548,27 +644,75 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
     }
 
     for (victim_id, vfaction, vpos, attacker_id) in retaliations {
-        let Some(apos) = world
+        let Some((apos, attacker_kind)) = world
             .units
             .iter()
             .find(|u| u.id == attacker_id && u.hp > 0.0)
-            .map(|u| u.pos)
+            .map(|u| (u.pos, u.kind))
         else {
             continue;
         };
+
+        let is_heli_attacker = attacker_kind == UnitKind::PatrolHeli;
+        let is_boss_attacker = attacker_kind.is_boss();
+        let is_air_attacker = attacker_kind.is_flying();
+
+        // Gatherers hit by Bradley APC or Patrol Helicopter instinctively FLEE instead of fighting!
+        if is_boss_attacker {
+            if let Some(v_idx) = world.units.iter().position(|u| {
+                u.id == victim_id
+                    && u.hp > 0.0
+                    && u.kind == UnitKind::Survivor
+                    && u.role == UnitRole::Gatherer
+            }) {
+                let start = world.units[v_idx].pos;
+                let base_pos = world.nearest_friendly_base(vfaction, start).map(|(_, p)| p);
+                let escape = crate::systems::roles::find_escape_point(world, start, apos, base_pos);
+                let path = world.map.find_path(start, escape, &world.blocked_grid);
+                world.units[v_idx].order = UnitOrder::MoveTo(escape);
+                world.units[v_idx].path = path;
+                world.units[v_idx].repath_cd = 18;
+            }
+        }
 
         let unit_indices: Vec<usize> = world
             .units
             .iter()
             .enumerate()
             .filter(|(_, u)| {
-                u.faction == vfaction
-                    && (u.id == victim_id
-                        || (u.pos.dist(vpos) <= 16.0
-                            && matches!(
-                                u.order,
-                                UnitOrder::None | UnitOrder::Gather(_) | UnitOrder::ReturnToTc
-                            )))
+                if u.faction != vfaction {
+                    return false;
+                }
+                if is_boss_attacker && u.kind == UnitKind::Survivor && u.role == UnitRole::Gatherer
+                {
+                    return false;
+                }
+                if is_air_attacker && !u.can_hit_air() {
+                    return false;
+                }
+                if is_heli_attacker && !u.kind.is_flying() {
+                    // Ground units only shoot back at Patrol Heli if it's overhead in range
+                    // AND no rival clan fighters are right in their face!
+                    if u.pos.dist(apos) > u.combat_range() + 2.0 {
+                        return false;
+                    }
+                    let rival_nearby = world.units.iter().any(|other| {
+                        other.hp > 0.0
+                            && other.faction != vfaction
+                            && !other.faction.is_npc_hazard()
+                            && other.pos.dist(u.pos) <= 16.0
+                    });
+                    if rival_nearby {
+                        return false;
+                    }
+                }
+                u.id == victim_id
+                    || (!is_heli_attacker
+                        && u.pos.dist(vpos) <= 16.0
+                        && matches!(
+                            u.order,
+                            UnitOrder::None | UnitOrder::Gather(_) | UnitOrder::ReturnToTc
+                        ))
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -734,6 +878,7 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
             } else {
                 None
             };
+            let mut spawned_bag_id = None;
             if !drop_res.is_empty() || drop_weapon.is_some() || u.has_armor || u.satchels > 0 {
                 let bag_id = world.alloc_id();
                 world.loot_bags.push(LootBag {
@@ -746,6 +891,24 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
                     is_airdrop: false,
                     ttl_ticks: 3600,
                 });
+                spawned_bag_id = Some(bag_id);
+            }
+
+            // Record fallen survivor's kit & original task so their respawn runs out to retrieve it!
+            if u.kind == UnitKind::Survivor && !u.faction.is_npc_hazard() {
+                let ready_tick = world.tick + 60; // 3s death screen before claiming an available Bag/Base
+                if let Some(vf) = world.faction_state_mut(u.faction) {
+                    vf.fallen_kits.push(FallenKit {
+                        name: u.name.clone(),
+                        bag_id: spawned_bag_id,
+                        role: u.role,
+                        preferred_resource: u.preferred_resource,
+                        ready_tick,
+                    });
+                    if vf.fallen_kits.len() > MAX_CLAN_POP {
+                        vf.fallen_kits.remove(0);
+                    }
+                }
             }
 
             if u.faction == PLAYER_FACTION {
@@ -775,6 +938,7 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
                 continue;
             }
             b.hp -= dmg;
+            b.raid_block_ticks = 200; // 10s Raid Block — prevents infinite repair spam!
             if b.faction == PLAYER_FACTION {
                 player_base_alert_pos = Some(b.pos);
             }

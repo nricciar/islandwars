@@ -133,6 +133,40 @@ html, body {
   white-space: nowrap;
 }
 
+.res-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  padding: 3px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  transition: all 0.12s ease;
+}
+.res-pill:hover {
+  border-color: var(--cyan);
+  background: rgba(45, 212, 191, 0.16);
+}
+.res-pill.off {
+  opacity: 0.48;
+  border-style: dashed;
+  border-color: rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.45);
+}
+.res-pill.off:hover {
+  opacity: 0.85;
+}
+.res-prio-tag {
+  font-size: 10px;
+  opacity: 0.85;
+}
+
 .res-dot {
   width: 10px;
   height: 10px;
@@ -293,6 +327,22 @@ html, body {
   border-color: var(--cyan);
   background: rgba(45, 212, 191, 0.22);
 }
+.roster-chip.respawning {
+  opacity: 0.48;
+  color: var(--muted);
+  border-style: dashed;
+  border-color: rgba(148, 163, 184, 0.45);
+  background: rgba(15, 23, 42, 0.55);
+}
+.roster-chip.respawning:hover {
+  opacity: 0.78;
+  border-color: var(--cyan);
+}
+.respawn-eta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #67e8f9;
+}
 
 .event-feed {
   padding: 8px 10px;
@@ -392,6 +442,25 @@ html, body {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  align-items: center;
+}
+
+.gather-focus-row {
+  padding-top: 2px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.gather-focus-lbl {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.btn-xs {
+  padding: 4px 7px;
+  font-size: 11px;
 }
 
 .build-panel {

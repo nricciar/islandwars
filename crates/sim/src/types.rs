@@ -13,6 +13,7 @@ pub const TICK_RATE: f32 = 20.0;
 pub const TICK_DT: f32 = 1.0 / TICK_RATE;
 pub const TC_TERRITORY_RADIUS: f32 = 22.0;
 pub const TC_MIN_SEPARATION: f32 = 36.0;
+pub const BASE_BUILD_PROXIMITY: f32 = 28.0;
 pub const BASE_POP_CAP: usize = 2;
 pub const BAG_POP_BONUS: usize = 2;
 pub const MAX_CLAN_POP: usize = 16;
@@ -91,6 +92,35 @@ impl Vec2 {
     #[inline]
     pub fn angle(self) -> f32 {
         self.x.atan2(self.y)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Difficulty {
+    Normal,
+    Brutal,
+}
+
+impl Difficulty {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Brutal => "Brutal",
+        }
+    }
+
+    pub fn ai_harvest_mult(self) -> f32 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Brutal => 1.30,
+        }
+    }
+
+    pub fn ai_raid_cd_mult(self) -> f32 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Brutal => 0.72,
+        }
     }
 }
 
@@ -400,6 +430,24 @@ impl ResourceKind {
             ResourceKind::Scrap => "Scrap",
         }
     }
+
+    pub fn index(self) -> usize {
+        match self {
+            ResourceKind::Wood => 0,
+            ResourceKind::Stone => 1,
+            ResourceKind::Metal => 2,
+            ResourceKind::Scrap => 3,
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            ResourceKind::Wood => "🪵",
+            ResourceKind::Stone => "🪨",
+            ResourceKind::Metal => "⛓",
+            ResourceKind::Scrap => "⚙",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -621,6 +669,7 @@ pub enum UnitOrder {
     ReturnToTc,
     AttackEntity(EntityId),
     LootBag(EntityId),
+    Build(EntityId),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -639,12 +688,15 @@ pub struct Unit {
     pub role: UnitRole,
     pub preferred_resource: Option<ResourceKind>,
     pub order: UnitOrder,
+    pub attack_move_dest: Option<Vec2>,
     pub path: Vec<Vec2>,
     pub carry: ResourceBundle,
     pub carry_cap: u32,
     pub attack_cd: u16,
     pub gather_cd: u16,
     pub repath_cd: u16,
+    pub recent_hit_cd: u16,
+    pub last_hit_by: Option<(FactionId, Option<EntityId>)>,
     pub swing_timer: f32,
     pub move_speed: f32,
     pub ttl_ticks: Option<u32>,
@@ -670,6 +722,15 @@ impl Unit {
             UnitKind::PatrolHeli => 28.0,
             UnitKind::BradleyApc => 24.0,
             UnitKind::Grub => 8.5,
+        }
+    }
+
+    /// Whether this unit can engage flying air targets (Minicopters, Balloons, Patrol Heli).
+    pub fn can_hit_air(&self) -> bool {
+        match self.kind {
+            UnitKind::Survivor => self.weapon >= WeaponKind::Bow,
+            UnitKind::Bear | UnitKind::HotAirBalloon => false,
+            _ => true,
         }
     }
 }
@@ -728,9 +789,9 @@ impl BaseStage {
     pub fn defense_stats(self) -> Option<(f32, f32, u16)> {
         match self {
             Self::Wood2x1 | Self::Stone2x2 => None,
-            Self::ShootingFloor => Some((21.0, 16.0, 18)),
-            Self::ExternalCompound => Some((24.0, 24.0, 14)),
-            Self::ArmoredFortress => Some((27.0, 34.0, 10)),
+            Self::ShootingFloor => Some((19.0, 13.0, 22)),
+            Self::ExternalCompound => Some((21.0, 18.0, 18)),
+            Self::ArmoredFortress => Some((24.0, 24.0, 14)),
         }
     }
 
@@ -773,6 +834,7 @@ pub enum BuildingKind {
     WorkbenchT1 = 4,
     WorkbenchT2 = 5,
     SamSite = 6,
+    AutoTurret = 7,
 }
 
 impl BuildingKind {
@@ -788,6 +850,7 @@ impl BuildingKind {
             Self::WorkbenchT1 => "Workbench T1",
             Self::WorkbenchT2 => "Workbench T2",
             Self::SamSite => "SAM Site",
+            Self::AutoTurret => "Auto-Turret",
         }
     }
 
@@ -798,18 +861,20 @@ impl BuildingKind {
             Self::SleepingBag => ResourceBundle::new(60, 0, 0, 0),
             Self::WorkbenchT1 => ResourceBundle::new(120, 60, 40, 25),
             Self::WorkbenchT2 => ResourceBundle::new(150, 120, 140, 90),
-            Self::SamSite => ResourceBundle::new(0, 40, 120, 45),
+            Self::SamSite => ResourceBundle::new(0, 40, 130, 55),
+            Self::AutoTurret => ResourceBundle::new(0, 0, 130, 55),
         }
     }
 
     pub fn base_hp(self) -> f32 {
         match self {
             Self::Base => BaseStage::Wood2x1.max_hp(),
-            Self::WatchTower => 380.0,
+            Self::WatchTower => 320.0,
             Self::SleepingBag => 180.0,
             Self::WorkbenchT1 => 260.0,
             Self::WorkbenchT2 => 360.0,
-            Self::SamSite => 360.0,
+            Self::SamSite => 320.0,
+            Self::AutoTurret => 280.0,
         }
     }
 
@@ -821,11 +886,15 @@ impl BuildingKind {
             Self::WorkbenchT1 => 1.6,
             Self::WorkbenchT2 => 1.8,
             Self::SamSite => 1.9,
+            Self::AutoTurret => 1.5,
         }
     }
 
     pub fn blocks_enemy_path(self) -> bool {
-        matches!(self, Self::Base | Self::WatchTower | Self::SamSite)
+        matches!(
+            self,
+            Self::Base | Self::WatchTower | Self::SamSite | Self::AutoTurret
+        )
     }
 
     pub fn can_upgrade(self) -> bool {
@@ -889,10 +958,18 @@ pub struct Building {
     pub hp: f32,
     pub max_hp: f32,
     pub attack_cd: u16,
+    pub respawn_cd: u16,
+    pub raid_block_ticks: u16,
+    pub build_progress: f32,
     pub decaying: bool,
 }
 
 impl Building {
+    #[inline]
+    pub fn is_complete(&self) -> bool {
+        self.build_progress >= 0.999
+    }
+
     pub fn stage_or_tier_code(&self) -> f32 {
         if self.kind == BuildingKind::Base {
             (self.base_stage as u8) as f32
@@ -1056,12 +1133,23 @@ pub enum AiPersonality {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FallenKit {
+    pub name: String,
+    pub bag_id: Option<EntityId>,
+    pub role: UnitRole,
+    pub preferred_resource: Option<ResourceKind>,
+    pub ready_tick: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FactionState {
     pub id: FactionId,
     pub name: String,
     pub resources: ResourceBundle,
     pub personality: Option<AiPersonality>,
     pub auto_expand: bool,
+    /// Clan-wide Auto-Gather priority toggles indexed by ResourceKind::index() [Wood, Stone, Metal, Scrap].
+    pub gather_priorities: [bool; 4],
     pub perks: Vec<ClanPerk>,
     pub pending_perk_choices: Vec<ClanPerk>,
     pub perk_xp: u32,
@@ -1071,6 +1159,8 @@ pub struct FactionState {
     pub buildings_razed: u32,
     pub eliminated: bool,
     pub upkeep_ok: bool,
+    pub respawn_timer: u16,
+    pub fallen_kits: Vec<FallenKit>,
     pub tc_alert_cd: u16,
     pub ai_raid_timer: u32,
     pub ai_fob_built: bool,

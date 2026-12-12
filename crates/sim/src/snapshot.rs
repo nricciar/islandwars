@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::types::{
-    BaseStage, BuildingKind, BuildingTier, ClanPerk, EntityId, FactionId, GameEvent, MatchOutcome,
-    ResourceBundle, UnitKind, UnitRole, Vec2, WeaponKind, WipeMutator,
+    BaseStage, BuildingKind, BuildingTier, ClanPerk, Difficulty, EntityId, FactionId, GameEvent,
+    MatchOutcome, ResourceBundle, ResourceKind, UnitKind, UnitRole, Vec2, WeaponKind, WipeMutator,
 };
 
 pub const UNIT_STRIDE: usize = 13;
-pub const BUILDING_STRIDE: usize = 10;
+pub const BUILDING_STRIDE: usize = 11;
 pub const NODE_STRIDE: usize = 7;
 pub const LOOT_STRIDE: usize = 6;
 pub const PROJ_STRIDE: usize = 7;
@@ -24,6 +24,7 @@ pub struct RenderSnapshot {
     pub territories: Vec<f32>,
     pub rad_zones: Vec<f32>,
     pub fx_events: Vec<f32>,
+    pub fog: Vec<u8>,
     pub time_of_day: f32,
 }
 
@@ -39,9 +40,19 @@ pub struct UnitSummary {
     pub has_armor: bool,
     pub satchels: u8,
     pub role: UnitRole,
+    pub preferred_resource: Option<ResourceKind>,
     pub carry_total: u32,
     pub carry_cap: u32,
     pub status_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RespawningMember {
+    pub name: String,
+    pub role: UnitRole,
+    pub preferred_resource: Option<ResourceKind>,
+    pub eta_secs: Option<u32>,
+    pub bag_pos: Option<Vec2>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -55,6 +66,9 @@ pub struct BuildingSummary {
     pub pos: Vec2,
     pub hp: f32,
     pub max_hp: f32,
+    pub respawn_cd_secs: u32,
+    pub raid_block_secs: u32,
+    pub build_pct: u8,
     pub decaying: bool,
     pub can_upgrade: bool,
     pub next_upgrade_label: Option<String>,
@@ -80,6 +94,9 @@ pub struct HudSnapshot {
     pub time_of_day: f32,
     pub next_airdrop_secs: u32,
     pub mutator: WipeMutator,
+    pub difficulty: Difficulty,
+    pub is_night: bool,
+    pub wipe_climax: bool,
     pub outcome: MatchOutcome,
     pub player_resources: ResourceBundle,
     pub player_pop: usize,
@@ -91,6 +108,7 @@ pub struct HudSnapshot {
     pub player_tc_count: usize,
     pub player_tc_pos: Option<Vec2>,
     pub player_auto_expand: bool,
+    pub player_gather_priorities: [bool; 4],
     pub player_main_base_stage: Option<String>,
     pub player_next_base_label: Option<String>,
     pub player_next_base_cost: Option<ResourceBundle>,
@@ -98,8 +116,12 @@ pub struct HudSnapshot {
     pub pending_perk_choices: Vec<ClanPerk>,
     pub perk_xp: u32,
     pub next_perk_xp: u32,
+    pub player_respawn_secs: Option<u32>,
+    pub player_respawn_queue: usize,
+    pub selected_can_craft: bool,
     pub patrol_heli_active: bool,
     pub clan_roster: Vec<UnitSummary>,
+    pub respawning_roster: Vec<RespawningMember>,
     pub selected_units: Vec<UnitSummary>,
     pub selected_building: Option<BuildingSummary>,
     pub factions: Vec<FactionHudInfo>,
@@ -112,4 +134,5 @@ pub struct HudSnapshot {
     pub minimap_monuments: Vec<(f32, f32, u8)>,
     pub minimap_rad_zones: Vec<(f32, f32, f32)>,
     pub minimap_bosses: Vec<(f32, f32, u8)>,
+    pub minimap_fog: Vec<u8>,
 }

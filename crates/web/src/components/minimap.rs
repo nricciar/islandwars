@@ -110,6 +110,33 @@ fn draw_minimap(ctx: &CanvasRenderingContext2d, biomes: &[u8], snap: &HudSnapsho
         }
     }
 
+    // Fog of War overlay over terrain (before Monuments / Airdrops / Sound Pings so intel glows right through!)
+    if snap.minimap_fog.len() == 64 * 64 {
+        let fcell = SIZE / 64.0;
+        for fz in 0..64 {
+            for fx in 0..64 {
+                let v = snap.minimap_fog[fz * 64 + fx];
+                if v == 0 {
+                    ctx.set_fill_style_str("rgba(6, 11, 20, 0.72)");
+                    ctx.fill_rect(
+                        fx as f64 * fcell,
+                        fz as f64 * fcell,
+                        fcell + 0.5,
+                        fcell + 0.5,
+                    );
+                } else if v == 1 {
+                    ctx.set_fill_style_str("rgba(6, 11, 20, 0.34)");
+                    ctx.fill_rect(
+                        fx as f64 * fcell,
+                        fz as f64 * fcell,
+                        fcell + 0.5,
+                        fcell + 0.5,
+                    );
+                }
+            }
+        }
+    }
+
     // Monuments (0=Dome, 1=Offshore Oil Rig, 2=Launch Site, 3=Gas Station)
     for &(nx, ny, kind) in &snap.minimap_monuments {
         let x = nx as f64 * SIZE;

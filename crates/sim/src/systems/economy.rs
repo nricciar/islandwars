@@ -26,7 +26,16 @@ pub fn compute_upkeep(world: &SimWorld, faction: FactionId) -> (u32, u32, u32) {
             }
         }
     }
-    (wood, stone, metal)
+    let mult = if world.difficulty == Difficulty::Brutal {
+        1.25
+    } else {
+        1.0
+    };
+    (
+        (wood as f32 * mult) as u32,
+        (stone as f32 * mult) as u32,
+        (metal as f32 * mult) as u32,
+    )
 }
 
 pub fn step_economy_and_events(world: &mut SimWorld) {
@@ -51,7 +60,7 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
     }
     world.rad_zones.retain(|r| r.ttl_ticks > 0);
 
-    // Radiation damage tick every 1s (20 ticks) to exposed foot soldiers outside vehicles/bases
+    // Lethal Radiation damage tick every 1s (20 ticks) to exposed foot soldiers outside vehicles/bases
     if world.tick % 20 == 0 && !world.rad_zones.is_empty() {
         let zones: Vec<(Vec2, f32)> = world.rad_zones.iter().map(|r| (r.pos, r.radius)).collect();
         let bases: Vec<(FactionId, Vec2)> = world
@@ -68,7 +77,9 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
                 .iter()
                 .any(|&(bf, bp)| bf == u.faction && bp.dist(u.pos) < 8.5);
             if !sheltered && zones.iter().any(|&(rp, rr)| rp.dist(u.pos) <= rr) {
-                u.hp = (u.hp - 6.0).max(1.0);
+                u.hp -= 7.0;
+                u.recent_hit_cd = 60;
+                u.last_hit_by = Some((NEUTRAL_FACTION, None));
             }
         }
     }
@@ -106,7 +117,26 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
             .collect();
 
         for u in &mut world.units {
-            if u.kind != UnitKind::Survivor || u.hp >= u.max_hp {
+            if u.hp >= u.max_hp || u.hp <= 0.0 {
+                continue;
+            }
+            if u.kind.is_vehicle() {
+                // Out-of-combat vehicles parked near a friendly Base slowly repair!
+                let repair_r = if u.kind == UnitKind::Gunboat {
+                    36.0
+                } else {
+                    24.0
+                };
+                if u.recent_hit_cd == 0
+                    && comfort_spots
+                        .iter()
+                        .any(|&(f, p)| f == u.faction && p.dist(u.pos) <= repair_r)
+                {
+                    u.hp = (u.hp + 9.0).min(u.max_hp);
+                }
+                continue;
+            }
+            if u.kind != UnitKind::Survivor {
                 continue;
             }
             if medic_factions.contains(&u.faction) {
@@ -122,6 +152,7 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
         for b in &mut world.buildings {
             if b.kind == BuildingKind::Base
                 && !b.decaying
+                && b.raid_block_ticks == 0
                 && b.hp < b.max_hp
                 && eng_factions.contains(&b.faction)
             {
@@ -162,7 +193,9 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
                 world
                     .buildings
                     .iter()
-                    .filter(|b| b.faction == f.id && b.kind == BuildingKind::Base)
+                    .filter(|b| {
+                        b.faction == f.id && b.kind == BuildingKind::Base && b.is_complete()
+                    })
                     .min_by_key(|b| b.base_stage)
                     .and_then(|b| {
                         let cost = b.base_stage.upgrade_cost_to_next()?;
@@ -205,16 +238,32 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
                     }
                 }
             } else {
+                let mut collapsed = false;
                 for b in &mut world.buildings {
                     if b.faction == fid {
                         b.decaying = true;
-                        b.hp = (b.hp - 12.0).max(1.0);
+                        // Punishing Rust decay: 6% of max_hp (min 25 HP) per unpaid 30s cycle — can collapse!
+                        let decay_dmg = (b.max_hp * 0.06).max(25.0);
+                        b.hp -= decay_dmg;
+                        if b.hp <= 0.0 {
+                            collapsed = true;
+                        }
                     }
                 }
-                if fid == PLAYER_FACTION {
+                if collapsed {
+                    world.buildings.retain(|b| b.hp > 0.0);
+                    world.blocked_dirty = true;
+                    if fid == PLAYER_FACTION {
+                        world.push_event(
+                            EventSeverity::Danger,
+                            "A neglected structure COLLAPSED from unpaid upkeep decay!".into(),
+                            None,
+                        );
+                    }
+                } else if fid == PLAYER_FACTION {
                     world.push_event(
                         EventSeverity::Warn,
-                        "Base upkeep unpaid! Structures are decaying — gather Wood/Stone/Metal."
+                        "Base upkeep unpaid! Structures are rapidly decaying — gather Wood/Stone/Metal!"
                             .into(),
                         None,
                     );
@@ -223,7 +272,19 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
         }
     }
 
-    let chaos_div = world.mutator.chaos_speed_mult();
+    // Late-Game Wipe Climax Escalation (at 9 minutes = 10800 ticks)
+    if world.is_wipe_climax() && !world.wipe_climax_announced {
+        world.wipe_climax_announced = true;
+        world.push_event(
+            EventSeverity::Danger,
+            "⚡ WIPE CLIMAX! Chaos events, Airdrops & Patrol Helis accelerating — finish the island!"
+                .into(),
+            None,
+        );
+    }
+
+    let climax_mult = if world.is_wipe_climax() { 1.55 } else { 1.0 };
+    let chaos_div = world.mutator.chaos_speed_mult() * climax_mult;
 
     // 6. Contested Timed Airdrops near The Dome / Gas Station
     if world.tick >= world.next_airdrop_tick {
@@ -330,7 +391,7 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
         let roll: u8 = world.rng.gen_range(0..3);
         match roll {
             0 => {
-                // RADIATION STORM sweeps a sector of the island!
+                // RADIATION STORM sweeps a sector of the island — AND drops a high-risk Rad-Zone Crate!
                 let rx = world.rng.gen_range(50.0..(WORLD_SIZE - 50.0));
                 let ry = world.rng.gen_range(50.0..(WORLD_SIZE - 50.0));
                 let rpos = Vec2::new(rx, ry);
@@ -339,45 +400,62 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
                     radius: 26.0,
                     ttl_ticks: 700, // 35s
                 });
+                if world.map.is_walkable_world(rpos) {
+                    let bag_id = world.alloc_id();
+                    world.loot_bags.push(LootBag {
+                        id: bag_id,
+                        pos: rpos,
+                        resources: ResourceBundle::new(0, 80, 120, 110),
+                        weapon: Some(WeaponKind::SemiAutoRifle),
+                        has_armor: true,
+                        satchels: 1,
+                        is_airdrop: true,
+                        ttl_ticks: 3600,
+                    });
+                }
                 world.push_ping(rpos, PingKind::UnderAttack, NEUTRAL_FACTION, 120);
                 world.push_event(
                     EventSeverity::Warn,
-                    "RADIATION STORM rolling in! Pull exposed infantry into Bases or Vehicles!"
+                    "☢️ RADIATION STORM + RAD CRATE! Lethal to foot soldiers — rush it with an Armored Car or Mini!"
                         .into(),
                     Some(rpos),
                 );
             }
             1 => {
-                // DOOR-CAMPER DB GRUB AMBUSH near a random clan's Base!
-                let base_spots: Vec<Vec2> = world
-                    .buildings
-                    .iter()
-                    .filter(|b| b.kind == BuildingKind::Base)
-                    .map(|b| b.pos)
-                    .collect();
-                if !base_spots.is_empty() {
-                    let target_base = base_spots[world.rng.gen_range(0..base_spots.len())];
-                    let ang: f32 = world.rng.gen_range(0.0..std::f32::consts::TAU);
-                    let gpos = Vec2::new(
-                        (target_base.x + ang.cos() * 19.0).clamp(10.0, WORLD_SIZE - 10.0),
-                        (target_base.y + ang.sin() * 19.0).clamp(10.0, WORLD_SIZE - 10.0),
-                    );
-                    if world.map.is_walkable_world(gpos) {
-                        world.spawn_unit_of_kind(
-                            BOSS_FACTION,
-                            UnitKind::Grub,
-                            gpos,
-                            WeaponKind::Revolver,
-                            UnitRole::Roamer,
-                            Some("DB Door-Camper".into()),
-                            Some(1200),
+                // DOOR-CAMPER DB GRUB AMBUSH (only after early wipe once clans have bases & bows!)
+                if world.tick < 1600 {
+                    // Too early for shotgun ambushes — skip cleanly
+                } else {
+                    let base_spots: Vec<Vec2> = world
+                        .buildings
+                        .iter()
+                        .filter(|b| b.kind == BuildingKind::Base)
+                        .map(|b| b.pos)
+                        .collect();
+                    if !base_spots.is_empty() {
+                        let target_base = base_spots[world.rng.gen_range(0..base_spots.len())];
+                        let ang: f32 = world.rng.gen_range(0.0..std::f32::consts::TAU);
+                        let gpos = Vec2::new(
+                            (target_base.x + ang.cos() * 19.0).clamp(10.0, WORLD_SIZE - 10.0),
+                            (target_base.y + ang.sin() * 19.0).clamp(10.0, WORLD_SIZE - 10.0),
                         );
-                        world.push_event(
-                            EventSeverity::Warn,
-                            "GRUB AMBUSH! A Double-Barrel door-camper was spotted lurking near a base!"
-                                .into(),
-                            Some(gpos),
-                        );
+                        if world.map.is_walkable_world(gpos) {
+                            world.spawn_unit_of_kind(
+                                BOSS_FACTION,
+                                UnitKind::Grub,
+                                gpos,
+                                WeaponKind::Revolver,
+                                UnitRole::Roamer,
+                                Some("DB Door-Camper".into()),
+                                Some(1200),
+                            );
+                            world.push_event(
+                                EventSeverity::Warn,
+                                "GRUB AMBUSH! A Double-Barrel door-camper was spotted lurking near a base!"
+                                    .into(),
+                                Some(gpos),
+                            );
+                        }
                     }
                 }
             }
@@ -409,6 +487,222 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
         }
     }
 
+    // 9.5. PER-BAG / PER-BASE RESPAWN COOLDOWNS (Authentic Rust bag timers!)
+    // Each Sleeping Bag (18s) and Base (22s) has its own independent cooldown.
+    // Fallen survivors opportunistically claim ANY off-cooldown Bag/Base so having
+    // multiple Sleeping Bags lets your clan recover fast without instant single-bag spam.
+    for b in &mut world.buildings {
+        if b.respawn_cd > 0 {
+            b.respawn_cd -= 1;
+        }
+    }
+
+    let faction_ids: Vec<FactionId> = world
+        .factions
+        .iter()
+        .filter(|f| !f.eliminated)
+        .map(|f| f.id)
+        .collect();
+    for fid in faction_ids {
+        let bag_indices: Vec<usize> = world
+            .buildings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.faction == fid && b.kind == BuildingKind::SleepingBag)
+            .map(|(idx, _)| idx)
+            .collect();
+        let base_indices: Vec<usize> = world
+            .buildings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.faction == fid && b.kind == BuildingKind::Base && b.is_complete())
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let has_anchor = !bag_indices.is_empty() || !base_indices.is_empty();
+        let living_survivors = world
+            .units
+            .iter()
+            .filter(|u| u.faction == fid && u.kind == UnitKind::Survivor)
+            .count();
+        let pop = world.faction_pop(fid);
+        let pop_cap = world.faction_pop_cap(fid);
+
+        // Guaranteed free respawn floor: 1 with Base, +1 per Sleeping Bag (up to 4, capped by pop_cap).
+        // PLUS every fallen clan survivor in `fallen_kits` (killed by Bradley Tank, Patrol Heli,
+        // rivals, wildlife, or rad storms) always respawns on your Sleeping Bags / Base!
+        let respawn_floor = if has_anchor {
+            (1 + bag_indices.len().min(3)).min(pop_cap)
+        } else {
+            0
+        };
+        let pending_fallen = world
+            .faction_state(fid)
+            .map(|fs| fs.fallen_kits.len())
+            .unwrap_or(0);
+
+        if !has_anchor
+            || pop >= pop_cap
+            || (living_survivors >= respawn_floor && pending_fallen == 0)
+        {
+            if let Some(fs) = world.faction_state_mut(fid) {
+                fs.respawn_timer = 0;
+            }
+            continue;
+        }
+
+        // Check if any fallen kit is past its brief 3s death screen (or if no fallen_kits recorded, allow spawn)
+        let death_wait_ticks: u16 = world
+            .faction_state(fid)
+            .and_then(|fs| {
+                if fs.fallen_kits.is_empty() {
+                    Some(0)
+                } else {
+                    fs.fallen_kits
+                        .iter()
+                        .map(|k| {
+                            k.ready_tick.saturating_sub(world.tick).min(u16::MAX as u64) as u16
+                        })
+                        .min()
+                }
+            })
+            .unwrap_or(0);
+
+        // Find ANY off-cooldown Sleeping Bag first, or off-cooldown Base second
+        let ready_anchor_idx = bag_indices
+            .iter()
+            .copied()
+            .find(|&idx| world.buildings[idx].respawn_cd == 0)
+            .or_else(|| {
+                base_indices
+                    .iter()
+                    .copied()
+                    .find(|&idx| world.buildings[idx].respawn_cd == 0)
+            });
+
+        if death_wait_ticks == 0 {
+            if let Some(anchor_idx) = ready_anchor_idx {
+                let anchor_kind = world.buildings[anchor_idx].kind;
+                let anchor_pos = world.buildings[anchor_idx].pos;
+                // Put THIS specific Bag (18s) or Base (22s) on cooldown!
+                world.buildings[anchor_idx].respawn_cd = if anchor_kind == BuildingKind::SleepingBag
+                {
+                    360
+                } else {
+                    440
+                };
+
+                let ang: f32 = world.rng.gen_range(0.0..std::f32::consts::TAU);
+                let spawn_pos = Vec2::new(
+                    (anchor_pos.x + ang.cos() * 4.2).clamp(6.0, WORLD_SIZE - 6.0),
+                    (anchor_pos.y + ang.sin() * 4.2).clamp(6.0, WORLD_SIZE - 6.0),
+                );
+
+                let active_bag_ids: Vec<EntityId> = world.loot_bags.iter().map(|b| b.id).collect();
+                let now_tick = world.tick;
+                let fallen = world.faction_state_mut(fid).and_then(|fs| {
+                    if let Some(idx) = fs.fallen_kits.iter().rposition(|k| {
+                        k.ready_tick <= now_tick
+                            && k.bag_id
+                                .map(|bid| active_bag_ids.contains(&bid))
+                                .unwrap_or(false)
+                    }) {
+                        Some(fs.fallen_kits.remove(idx))
+                    } else if let Some(idx) = fs
+                        .fallen_kits
+                        .iter()
+                        .rposition(|k| k.ready_tick <= now_tick)
+                    {
+                        Some(fs.fallen_kits.remove(idx))
+                    } else {
+                        None
+                    }
+                });
+
+                let restored_name = fallen.as_ref().map(|k| k.name.clone());
+                let restored_role = fallen.as_ref().map(|k| k.role).unwrap_or_else(|| {
+                    if fid == PLAYER_FACTION {
+                        UnitRole::Gatherer
+                    } else {
+                        UnitRole::Idle
+                    }
+                });
+                let restored_pref = fallen.as_ref().and_then(|k| k.preferred_resource);
+                let retrieve_bag = fallen.and_then(|k| {
+                    k.bag_id
+                        .filter(|bid| world.loot_bags.iter().any(|b| b.id == *bid))
+                });
+
+                let new_uid = world.spawn_unit(fid, spawn_pos, WeaponKind::Rock, restored_role);
+                if let Some(u) = world.units.iter_mut().find(|u| u.id == new_uid) {
+                    if let Some(ref nm) = restored_name {
+                        u.name = nm.clone();
+                    }
+                    u.preferred_resource = restored_pref;
+                }
+                if let Some(bid) = retrieve_bag {
+                    world.apply_command(
+                        fid,
+                        PlayerCommand::LootBag {
+                            unit_ids: vec![new_uid],
+                            bag_id: bid,
+                        },
+                    );
+                }
+
+                world.push_fx(FxKind::Build, spawn_pos, 0, fid.0);
+                if fid == PLAYER_FACTION {
+                    let who = restored_name.as_deref().unwrap_or("Survivor");
+                    let where_lbl = if anchor_kind == BuildingKind::SleepingBag {
+                        "Sleeping Bag"
+                    } else {
+                        "Base"
+                    };
+                    let msg = if retrieve_bag.is_some() {
+                        format!(
+                            "{} respawned at {} — sprinting naked to retrieve dropped kit!",
+                            who, where_lbl
+                        )
+                    } else {
+                        format!(
+                            "{} respawned at {} — returning to {} duty!",
+                            who,
+                            where_lbl,
+                            restored_role.label()
+                        )
+                    };
+                    world.push_event(EventSeverity::Good, msg, Some(spawn_pos));
+                }
+            }
+        }
+
+        // Update HUD indicator to show soonest remaining Bag/Base cooldown (or death delay)
+        let new_living = world
+            .units
+            .iter()
+            .filter(|u| u.faction == fid && u.kind == UnitKind::Survivor)
+            .count();
+        let new_pop = world.faction_pop(fid);
+        let new_pending = world
+            .faction_state(fid)
+            .map(|fs| fs.fallen_kits.len())
+            .unwrap_or(0);
+        let still_need = new_pop < pop_cap && (new_living < respawn_floor || new_pending > 0);
+        let min_anchor_cd = bag_indices
+            .iter()
+            .chain(base_indices.iter())
+            .map(|&idx| world.buildings[idx].respawn_cd)
+            .min()
+            .unwrap_or(0);
+        if let Some(fs) = world.faction_state_mut(fid) {
+            fs.respawn_timer = if still_need {
+                min_anchor_cd.max(death_wait_ticks)
+            } else {
+                0
+            };
+        }
+    }
+
     // 10. Faction Elimination & Victory / Defeat Check
     if world.tick > 100 && world.tick % 20 == 0 {
         let mut newly_eliminated = Vec::new();
@@ -417,13 +711,16 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
                 continue;
             }
             let units_left = world.units.iter().filter(|u| u.faction == f.id).count();
-            let bases_left = world
+            let anchors_left = world
                 .buildings
                 .iter()
-                .filter(|b| b.faction == f.id && b.kind == BuildingKind::Base)
+                .filter(|b| {
+                    b.faction == f.id
+                        && matches!(b.kind, BuildingKind::Base | BuildingKind::SleepingBag)
+                })
                 .count();
 
-            if units_left == 0 && bases_left == 0 {
+            if units_left == 0 && anchors_left == 0 {
                 f.eliminated = true;
                 newly_eliminated.push((f.id, f.name.clone()));
             }

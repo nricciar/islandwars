@@ -103,6 +103,38 @@ fn run_single_ai(
         return;
     };
 
+    // 1.5. AI Archetype Doctrines & Out-of-Combat Base Repairs!
+    let (perk1, perk2) = match personality {
+        AiPersonality::AggressiveRaider => (ClanPerk::IncendiaryAmmo, ClanPerk::C4Mastery),
+        AiPersonality::FortressBuilder => (ClanPerk::CompoundEngineers, ClanPerk::IncendiaryAmmo),
+        AiPersonality::SkyPirate => (ClanPerk::AcePilots, ClanPerk::CounterRaider),
+        AiPersonality::GrubSwarm => (ClanPerk::JackhammerEconomy, ClanPerk::CounterRaider),
+    };
+    if world.tick >= 3600 && !world.faction_has_perk(fid, perk1) {
+        if let Some(fs) = world.faction_state_mut(fid) {
+            fs.perks.push(perk1);
+        }
+    }
+    if world.tick >= 7200 && !world.faction_has_perk(fid, perk2) {
+        if let Some(fs) = world.faction_state_mut(fid) {
+            fs.perks.push(perk2);
+        }
+    }
+    // Repair own damaged Base when Raid Block expires
+    let needs_repair = world
+        .buildings
+        .iter()
+        .find(|b| {
+            b.faction == fid
+                && b.kind == BuildingKind::Base
+                && b.raid_block_ticks == 0
+                && b.hp < b.max_hp * 0.88
+        })
+        .map(|b| b.id);
+    if let Some(rbid) = needs_repair {
+        world.apply_command(fid, PlayerCommand::RepairBuilding { building_id: rbid });
+    }
+
     // 2. Role assignment tailored per AI archetype!
     let gatherer_target = match personality {
         AiPersonality::AggressiveRaider => 3,
@@ -299,7 +331,7 @@ fn run_single_ai(
         }
     }
 
-    // Iron Syndicate & Sky Pirates build SAM Sites to protect against aircraft & Patrol Heli!
+    // Iron Syndicate & Sky Pirates build SAM Sites, and Iron Syndicate / Red Raiders deploy Auto-Turrets!
     let wants_sam = matches!(
         personality,
         AiPersonality::FortressBuilder | AiPersonality::SkyPirate
@@ -312,6 +344,29 @@ fn run_single_ai(
                 fid,
                 PlayerCommand::PlaceBuilding {
                     kind: BuildingKind::SamSite,
+                    pos: spot,
+                },
+            );
+        }
+    }
+
+    let turret_count = count_buildings(world, fid, BuildingKind::AutoTurret);
+    let desired_turrets = match personality {
+        AiPersonality::FortressBuilder => 2,
+        AiPersonality::AggressiveRaider | AiPersonality::SkyPirate => 1,
+        AiPersonality::GrubSwarm => 0,
+    };
+    if wb_tier >= 1
+        && turret_count < desired_turrets
+        && res.can_afford(&BuildingKind::AutoTurret.cost())
+    {
+        if let Some(spot) =
+            find_build_spot(world, fid, BuildingKind::AutoTurret, base_pos, 9.0, 15.0)
+        {
+            world.apply_command(
+                fid,
+                PlayerCommand::PlaceBuilding {
+                    kind: BuildingKind::AutoTurret,
                     pos: spot,
                 },
             );
@@ -337,7 +392,7 @@ fn run_single_ai(
         }
     }
 
-    // AggressiveRaider mid-game WTF moment: drops a Forward Operating Base (FOB) near a neighbor!
+    // AggressiveRaider mid-game WTF moment: sends a raider forward to build a Raid FOB near a neighbor!
     if personality == AiPersonality::AggressiveRaider
         && !fob_built
         && world.tick > 2200
@@ -346,7 +401,7 @@ fn run_single_ai(
         let rival_base = world
             .buildings
             .iter()
-            .find(|b| b.faction != fid && b.kind == BuildingKind::Base)
+            .find(|b| b.faction != fid && b.kind == BuildingKind::Base && b.is_complete())
             .map(|b| b.pos);
         if let Some(rpos) = rival_base {
             let dir = base_pos.sub(rpos).normalize();
@@ -371,10 +426,32 @@ fn run_single_ai(
                     world.push_event(
                         EventSeverity::Danger,
                         format!(
-                            "{} built a RAID FOB forward base! Evict them before they compound it!",
+                            "{} started building a RAID FOB forward base! Attack it before it finishes!",
                             fname
                         ),
                         Some(spot),
+                    );
+                }
+            } else {
+                // Send an idle Roamer toward fob_guess so they can lay the FOB foundation once nearby!
+                if let Some(builder_id) = world
+                    .units
+                    .iter()
+                    .find(|u| {
+                        u.faction == fid
+                            && u.kind == UnitKind::Survivor
+                            && u.role == UnitRole::Roamer
+                            && matches!(u.order, UnitOrder::None)
+                    })
+                    .map(|u| u.id)
+                {
+                    world.apply_command(
+                        fid,
+                        PlayerCommand::MoveUnits {
+                            unit_ids: vec![builder_id],
+                            target: fob_guess,
+                            attack_move: true,
+                        },
                     );
                 }
             }
@@ -444,24 +521,47 @@ fn run_single_ai(
         }
     }
 
-    // 5. Boats & Aircraft raid Offshore Oil Rig Crates & Airdrops!
-    let free_boats_air: Vec<EntityId> = world
+    // 5. Boats ONLY chase Offshore Water Crates; Minicopters chase any Elite Crate!
+    let free_boats: Vec<EntityId> = world
         .units
         .iter()
         .filter(|u| {
-            u.faction == fid
-                && matches!(u.kind, UnitKind::Gunboat | UnitKind::Minicopter)
-                && matches!(u.order, UnitOrder::None)
+            u.faction == fid && u.kind == UnitKind::Gunboat && matches!(u.order, UnitOrder::None)
         })
         .map(|u| u.id)
         .collect();
-    if !free_boats_air.is_empty() {
-        if let Some(rig_drop) = world.loot_bags.iter().find(|b| b.is_airdrop) {
-            let bid = rig_drop.id;
+    if !free_boats.is_empty() {
+        if let Some(water_drop) = world
+            .loot_bags
+            .iter()
+            .find(|b| b.is_airdrop && world.map.is_water_world(b.pos))
+        {
+            let bid = water_drop.id;
             world.apply_command(
                 fid,
                 PlayerCommand::LootBag {
-                    unit_ids: free_boats_air,
+                    unit_ids: free_boats,
+                    bag_id: bid,
+                },
+            );
+        }
+    }
+
+    let free_minis: Vec<EntityId> = world
+        .units
+        .iter()
+        .filter(|u| {
+            u.faction == fid && u.kind == UnitKind::Minicopter && matches!(u.order, UnitOrder::None)
+        })
+        .map(|u| u.id)
+        .collect();
+    if !free_minis.is_empty() {
+        if let Some(any_drop) = world.loot_bags.iter().find(|b| b.is_airdrop) {
+            let bid = any_drop.id;
+            world.apply_command(
+                fid,
+                PlayerCommand::LootBag {
+                    unit_ids: free_minis,
                     bag_id: bid,
                 },
             );
@@ -562,12 +662,14 @@ fn run_single_ai(
                 );
             }
 
+            let cd_mult = world.difficulty.ai_raid_cd_mult();
             if let Some(fs) = world.faction_state_mut(fid) {
-                fs.ai_raid_timer = match personality {
-                    AiPersonality::GrubSwarm => 900,
-                    AiPersonality::AggressiveRaider | AiPersonality::SkyPirate => 1100,
-                    AiPersonality::FortressBuilder => 1500,
+                let base_cd = match personality {
+                    AiPersonality::GrubSwarm => 900.0,
+                    AiPersonality::AggressiveRaider | AiPersonality::SkyPirate => 1100.0,
+                    AiPersonality::FortressBuilder => 1500.0,
                 };
+                fs.ai_raid_timer = (base_cd * cd_mult) as u32;
             }
         }
     }

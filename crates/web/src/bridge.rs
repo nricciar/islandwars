@@ -66,6 +66,7 @@ pub fn sync_frame(snap: &RenderSnapshot, selected_ids: &[u32]) {
     args.push(&Float32Array::from(snap.territories.as_slice()).into());
     args.push(&Float32Array::from(snap.rad_zones.as_slice()).into());
     args.push(&Float32Array::from(snap.fx_events.as_slice()).into());
+    args.push(&Uint8Array::from(snap.fog.as_slice()).into());
     args.push(&Uint32Array::from(selected_ids).into());
     args.push(&JsValue::from_f64(snap.time_of_day as f64));
     let _ = func.apply(&r, &args);

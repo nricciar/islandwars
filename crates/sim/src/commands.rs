@@ -32,6 +32,10 @@ pub enum PlayerCommand {
         kind: BuildingKind,
         pos: Vec2,
     },
+    BuildStructure {
+        unit_ids: Vec<EntityId>,
+        building_id: EntityId,
+    },
     UpgradeBuilding {
         building_id: EntityId,
     },
@@ -58,4 +62,7 @@ pub enum PlayerCommand {
         perk: ClanPerk,
     },
     ToggleAutoExpand,
+    ToggleGatherPriority {
+        resource: ResourceKind,
+    },
 }

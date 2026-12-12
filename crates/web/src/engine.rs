@@ -89,8 +89,10 @@ impl GameEngine {
         true
     }
 
-    pub fn restart(&mut self, seed: u64) {
-        self.world = SimWorld::new(seed);
+    pub fn restart(&mut self, seed: u64, difficulty: Difficulty) {
+        let mutator_idx = ((seed >> 8) as usize) % WipeMutator::all().len();
+        let mutator = WipeMutator::all()[mutator_idx];
+        self.world = SimWorld::new_configured(seed, mutator, difficulty);
         self.selected_units = self
             .world
             .units
@@ -252,6 +254,24 @@ impl GameEngine {
                     target_id: EntityId(id),
                 },
             );
+        } else if hit_type == "building" && faction == PLAYER_FACTION.0 {
+            let bid = EntityId(id);
+            if !self.world.apply_command(
+                PLAYER_FACTION,
+                PlayerCommand::BuildStructure {
+                    unit_ids: unit_ids.clone(),
+                    building_id: bid,
+                },
+            ) {
+                self.world.apply_command(
+                    PLAYER_FACTION,
+                    PlayerCommand::MoveUnits {
+                        unit_ids,
+                        target: target_pos,
+                        attack_move: false,
+                    },
+                );
+            }
         } else if hit_type == "node" {
             self.world.apply_command(
                 PLAYER_FACTION,
@@ -299,6 +319,27 @@ impl GameEngine {
         let ok = self
             .world
             .apply_command(PLAYER_FACTION, PlayerCommand::PlaceBuilding { kind, pos });
+        if ok && kind == BuildingKind::Base && !self.selected_units.is_empty() {
+            // Also send any selected nearby survivors to help hammer the Base up faster!
+            if let Some(new_bid) = self
+                .world
+                .buildings
+                .iter()
+                .rev()
+                .find(|b| {
+                    b.faction == PLAYER_FACTION && b.kind == BuildingKind::Base && !b.is_complete()
+                })
+                .map(|b| b.id)
+            {
+                self.world.apply_command(
+                    PLAYER_FACTION,
+                    PlayerCommand::BuildStructure {
+                        unit_ids: self.selected_units.clone(),
+                        building_id: new_bid,
+                    },
+                );
+            }
+        }
         if ok && !keep_placing {
             self.set_mode(UiMode::Normal);
         } else {

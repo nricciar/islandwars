@@ -51,6 +51,9 @@ class IslandRenderer {
     this.territoryMeshes = [];
     this.radZoneMeshes = [];
     this.monumentGroups = [];
+    this.fogMesh = null;
+    this.fogTex = null;
+    this.fogData = null;
 
     // Transient FX
     this.particles = [];
@@ -242,6 +245,41 @@ class IslandRenderer {
     this.terrainMesh.position.set(WORLD_SIZE * 0.5, 0, WORLD_SIZE * 0.5);
     this.terrainMesh.receiveShadow = true;
     this.scene.add(this.terrainMesh);
+
+    // Terrain-hugging 3D Tactical Fog of War overlay (64x64 smooth DataTexture)
+    if (this.fogMesh) {
+      this.scene.remove(this.fogMesh);
+      this.fogMesh.geometry.dispose();
+      this.fogMesh.material.dispose();
+      if (this.fogTex) this.fogTex.dispose();
+    }
+    const fogGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, 63, 63);
+    fogGeo.rotateX(-Math.PI / 2);
+    const fPos = fogGeo.attributes.position;
+    for (let fz = 0; fz < 64; fz++) {
+      for (let fx = 0; fx < 64; fx++) {
+        const gx = Math.min(gridW - 1, Math.floor((fx / 63) * (gridW - 1)));
+        const gz = Math.min(gridH - 1, Math.floor((fz / 63) * (gridH - 1)));
+        const h = heights[gz * gridW + gx];
+        const y = Math.max(0.2, (h - WATER_LEVEL) * 18.0) + 0.55;
+        fPos.setY(fz * 64 + fx, y);
+      }
+    }
+    this.fogData = new Uint8Array(64 * 64 * 4);
+    this.fogTex = new THREE.DataTexture(this.fogData, 64, 64, THREE.RGBAFormat);
+    this.fogTex.magFilter = THREE.LinearFilter;
+    this.fogTex.minFilter = THREE.LinearFilter;
+    this.fogTex.flipY = true;
+    this.fogTex.needsUpdate = true;
+    const fogMat = new THREE.MeshBasicMaterial({
+      map: this.fogTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.fogMesh = new THREE.Mesh(fogGeo, fogMat);
+    this.fogMesh.position.set(WORLD_SIZE * 0.5, 0, WORLD_SIZE * 0.5);
+    this.fogMesh.renderOrder = 4;
+    this.scene.add(this.fogMesh);
 
     // Build all 4 Monuments (Dome, Offshore Oil Rig, Launch Site, Gas Station)!
     if (monumentsBuf && monumentsBuf.length >= 4) {
@@ -435,6 +473,7 @@ class IslandRenderer {
     territoriesBuf,
     radZonesBuf,
     fxBuf,
+    fogBuf,
     selectedIds,
     timeOfDay
   ) {
@@ -454,6 +493,7 @@ class IslandRenderer {
     this.syncProjectiles(projBuf);
     this.syncTerritories(territoriesBuf);
     this.syncRadZones(radZonesBuf);
+    this.syncFog(fogBuf);
     this.processFx(fxBuf);
     this.updateTransientFx(dt);
 
@@ -462,6 +502,20 @@ class IslandRenderer {
     }
 
     this.renderer.render(this.scene, this.camera);
+  }
+
+  syncFog(fogBuf) {
+    if (!this.fogTex || !this.fogData || !fogBuf || fogBuf.length !== 4096) return;
+    for (let i = 0; i < 4096; i++) {
+      const v = fogBuf[i];
+      const o = i * 4;
+      this.fogData[o] = 8;
+      this.fogData[o + 1] = 15;
+      this.fogData[o + 2] = 28;
+      // 0 = unexplored shroud, 1 = explored dim mist, 2 = live clear vision
+      this.fogData[o + 3] = v === 2 ? 0 : v === 1 ? 82 : 172;
+    }
+    this.fogTex.needsUpdate = true;
   }
 
   updateDayNight(tod) {
@@ -944,7 +998,7 @@ class IslandRenderer {
   }
 
   syncBuildings(buf, selectedSet) {
-    const stride = 10;
+    const stride = 11;
     const seen = new Set();
     this.latestBuildings = [];
 
@@ -959,6 +1013,8 @@ class IslandRenderer {
       const hpRatio = buf[i + 7];
       const decaying = buf[i + 8] > 0.5;
       const radius = buf[i + 9];
+      const buildProg = buf[i + 10];
+      const building = buildProg < 0.999;
 
       seen.add(id);
       this.latestBuildings.push({ id, faction, kind, x, y, z, radius });
@@ -973,22 +1029,30 @@ class IslandRenderer {
       }
 
       mesh.position.set(x, y, z);
+      if (building) {
+        const sXZ = 0.84 + 0.16 * buildProg;
+        const sY = 0.20 + 0.80 * buildProg;
+        mesh.scale.set(sXZ, sY, sXZ);
+      } else {
+        mesh.scale.set(1, 1, 1);
+      }
 
       const sel = selectedSet.has(id);
       if (mesh.userData.selRing) {
         mesh.userData.selRing.visible = sel;
       }
 
-      // HP Bar
-      const showHp = sel || hpRatio < 0.99 || decaying;
+      // HP / Construction Progress Bar
+      const showHp = sel || building || hpRatio < 0.99 || decaying;
       if (mesh.userData.hpBg) {
         mesh.userData.hpBg.visible = showHp;
         mesh.userData.hpFill.visible = showHp;
         if (showHp) {
-          mesh.userData.hpFill.scale.x = Math.max(0.02, hpRatio);
-          mesh.userData.hpFill.position.x = -(1.0 - hpRatio) * (kind === 0 ? 1.525 : 1.1);
+          const ratio = building ? Math.max(0.04, buildProg) : hpRatio;
+          mesh.userData.hpFill.scale.x = Math.max(0.02, ratio);
+          mesh.userData.hpFill.position.x = -(1.0 - ratio) * (kind === 0 ? 1.525 : 1.1);
           mesh.userData.hpFill.material.color.setHex(
-            decaying ? 0xf97316 : hpRatio > 0.5 ? 0x22c55e : 0xef4444
+            building ? 0xf59e0b : decaying ? 0xf97316 : hpRatio > 0.5 ? 0x22c55e : 0xef4444
           );
           mesh.userData.hpPivot.lookAt(this.camera.position);
         }
@@ -1091,6 +1155,32 @@ class IslandRenderer {
       radar.position.set(0, 2.6, -0.4);
       radar.rotation.x = 0.6;
       g.add(base, mount, podL, podR, tipL, tipR, radar);
+    } else if (kind === 7) {
+      // RUST AUTO-TURRET (Tripod + Twin-Barrel Gun Housing + Red Laser Sensor!)
+      const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.38, flatShading: true });
+      const darkMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.75, roughness: 0.35, flatShading: true });
+      const laserMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+      // 3 angled tripod legs
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 1.9, 5), darkMat);
+        leg.position.set(Math.cos(a) * 0.65, 0.85, Math.sin(a) * 0.65);
+        leg.rotation.z = Math.cos(a) * 0.35;
+        leg.rotation.x = -Math.sin(a) * 0.35;
+        g.add(leg);
+      }
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.65, 0.5, 6), steelMat);
+      hub.position.y = 1.65;
+      const head = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.85, 1.45), steelMat);
+      head.position.set(0, 2.25, 0);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.22, 1.0), accentMat);
+      stripe.position.set(0, 2.48, -0.1);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 1.6, 6), darkMat);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 2.22, 1.15);
+      const sensor = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), laserMat);
+      sensor.position.set(0.32, 2.45, 0.76);
+      g.add(hub, head, stripe, barrel, sensor);
     }
 
     g.traverse((c) => {

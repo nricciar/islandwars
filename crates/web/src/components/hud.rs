@@ -99,12 +99,28 @@ pub fn hud(props: &HudProps) -> Html {
         })
     };
 
+    let cur_diff = snap.difficulty;
     let on_new_wipe = {
         let eng = props.engine.clone();
         let refresh = props.on_refresh.clone();
         Callback::from(move |_| {
             let seed = (js_sys::Date::now() as u64) ^ 0x5EED_CAFE;
-            eng.borrow_mut().restart(seed);
+            eng.borrow_mut().restart(seed, cur_diff);
+            refresh.emit(());
+        })
+    };
+
+    let on_toggle_difficulty = {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let next_diff = if cur_diff == Difficulty::Normal {
+                Difficulty::Brutal
+            } else {
+                Difficulty::Normal
+            };
+            let seed = (js_sys::Date::now() as u64) ^ 0xB407_A111;
+            eng.borrow_mut().restart(seed, next_diff);
             refresh.emit(());
         })
     };
@@ -199,6 +215,21 @@ pub fn hud(props: &HudProps) -> Html {
                     role,
                     preferred_resource: pref,
                 },
+            );
+            e.hud_dirty = true;
+            drop(e);
+            refresh.emit(());
+        })
+    };
+
+    let make_toggle_gather_cb = |resource: ResourceKind| {
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |_| {
+            let mut e = eng.borrow_mut();
+            e.world.apply_command(
+                PLAYER_FACTION,
+                PlayerCommand::ToggleGatherPriority { resource },
             );
             e.hud_dirty = true;
             drop(e);
@@ -303,12 +334,21 @@ pub fn hud(props: &HudProps) -> Html {
     };
 
     let build_options: &[(BuildingKind, &str, bool)] = &[
-        (BuildingKind::Base, "100W • 2x1 -> Compound", true),
-        (BuildingKind::SleepingBag, "60W • +2 Pop Cap", has_tc),
-        (BuildingKind::WatchTower, "90W 60S • Sniper Tower", has_tc),
+        (
+            BuildingKind::Base,
+            "100W • Needs survivor nearby (7s)",
+            true,
+        ),
+        (BuildingKind::SleepingBag, "60W • +2 Pop & Respawn", has_tc),
+        (BuildingKind::WatchTower, "90W 60S • Early Lookout", has_tc),
+        (
+            BuildingKind::AutoTurret,
+            "130M 55Sc • Ground Turret (T1)",
+            has_tc && wb >= 1,
+        ),
         (
             BuildingKind::SamSite,
-            "40S 120M 45Sc • Anti-Air (T1)",
+            "40S 130M 55Sc • Anti-Air (T1)",
             has_tc && wb >= 1,
         ),
         (BuildingKind::WorkbenchT1, "120W 60S 40M 25Sc", has_tc),
@@ -320,7 +360,9 @@ pub fn hud(props: &HudProps) -> Html {
     ];
 
     let has_pop_room = has_tc && snap.player_pop < snap.player_pop_cap;
-    let can_recruit = has_pop_room && res.can_afford(&RECRUIT_COST);
+    let can_recruit = has_tc
+        && (snap.player_pop + snap.player_respawn_queue) < snap.player_pop_cap
+        && res.can_afford(&RECRUIT_COST);
 
     let next_base_hint = match (&snap.player_next_base_label, &snap.player_next_base_cost) {
         (Some(lbl), Some(c)) => format!("Next: {} ({})", lbl, c.short_label()),
@@ -334,10 +376,30 @@ pub fn hud(props: &HudProps) -> Html {
             <div class="top-bar">
                 <div class="panel res-strip">
                     <span class="brand-tag">{"ISLAND WARS"}</span>
-                    <div class="res-item" title="Wood"><span class="res-dot dot-wood" />{res.wood}</div>
-                    <div class="res-item" title="Stone"><span class="res-dot dot-stone" />{res.stone}</div>
-                    <div class="res-item" title="Metal Ore"><span class="res-dot dot-metal" />{res.metal}</div>
-                    <div class="res-item" title="Scrap"><span class="res-dot dot-scrap" />{res.scrap}</div>
+                    {for [
+                        (ResourceKind::Wood, res.wood, "dot-wood", "Wood"),
+                        (ResourceKind::Stone, res.stone, "dot-stone", "Stone"),
+                        (ResourceKind::Metal, res.metal, "dot-metal", "Metal Ore"),
+                        (ResourceKind::Scrap, res.scrap, "dot-scrap", "Scrap"),
+                    ].into_iter().map(|(rk, amt, dot_cls, name)| {
+                        let on = snap.player_gather_priorities[rk.index()];
+                        let tip = if on {
+                            format!("{} — Auto-Gather ON (Click to pause Auto-Gatherers on {})", name, name)
+                        } else {
+                            format!("{} — Auto-Gather OFF (Click to enable Auto-Gatherers on {})", name, name)
+                        };
+                        html! {
+                            <button
+                                class={classes!("res-pill", on.then_some("on"), (!on).then_some("off"))}
+                                onclick={make_toggle_gather_cb(rk)}
+                                title={tip}
+                            >
+                                <span class={classes!("res-dot", dot_cls)} />
+                                <span>{amt}</span>
+                                <span class="res-prio-tag">{if on { "⛏" } else { "×" }}</span>
+                            </button>
+                        }
+                    })}
                     <span class="stat-pill" title="Clan Population / Cap">
                         {format!("CLAN {}/{}", snap.player_pop, snap.player_pop_cap)}
                     </span>
@@ -351,13 +413,51 @@ pub fn hud(props: &HudProps) -> Html {
                     <span class="stat-pill airdrop" title="Next Contested Airdrop">
                         {format!("📦 {}:{:02}", drop_m, drop_s)}
                     </span>
+                    {if let Some(rsecs) = snap.player_respawn_secs {
+                        let q_txt = if snap.player_respawn_queue > 1 {
+                            format!("🛏 RESPAWN {}s (x{})", rsecs, snap.player_respawn_queue)
+                        } else {
+                            format!("🛏 RESPAWN {}s", rsecs)
+                        };
+                        html! {
+                            <span class="stat-pill" style="border-color:var(--cyan);color:#67e8f9;" title="Dead clanmates waiting on Sleeping Bag / Base cooldowns">
+                                {q_txt}
+                            </span>
+                        }
+                    } else if snap.player_respawn_queue > 0 {
+                        html! {
+                            <span class="stat-pill" style="border-color:var(--cyan);color:#67e8f9;" title="Dead clanmates respawning at available Sleeping Bag / Base">
+                                {format!("🛏 RESPAWNING x{}", snap.player_respawn_queue)}
+                            </span>
+                        }
+                    } else {
+                        html! {}
+                    }}
                 </div>
 
                 <div class="panel top-actions">
                     <span class="stat-pill" title="Wipe XP towards next Clan Doctrine perk">
                         {format!("XP {}/{}", snap.perk_xp, snap.next_perk_xp)}
                     </span>
-                    <span class="stat-pill">{format!("{} {:02}:{:02}", day_label, mins, secs)}</span>
+                    <span class={classes!("stat-pill", snap.is_night.then_some("mutator"))} title={if snap.is_night { "Night Raid Active: -30% enemy turret range & +15% infantry ambush speed/damage!" } else { "Day/Night Cycle" }}>
+                        {if snap.is_night {
+                            format!("🌙 NIGHT {:02}:{:02} (-30% Turrets)", mins, secs)
+                        } else {
+                            format!("{} {:02}:{:02}", day_label, mins, secs)
+                        }}
+                    </span>
+                    {if snap.wipe_climax {
+                        html! { <span class="stat-pill warn">{"⚡ CLIMAX"}</span> }
+                    } else {
+                        html! {}
+                    }}
+                    <button
+                        class={classes!("btn", (snap.difficulty == Difficulty::Brutal).then_some("rust active"))}
+                        onclick={on_toggle_difficulty}
+                        title="Toggle Normal vs Brutal Rust difficulty (starts new Wipe)"
+                    >
+                        {if snap.difficulty == Difficulty::Brutal { "💀 Brutal" } else { "Normal" }}
+                    </button>
                     <button class="btn" onclick={on_focus_tc} title="Center on Base (Space)">{"Base"}</button>
                     <button class="btn" onclick={on_select_all}>{"All"}</button>
                     <button class={classes!("btn", (props.speed_mult == 2).then_some("active"))} onclick={on_toggle_speed}>
@@ -481,7 +581,11 @@ pub fn hud(props: &HudProps) -> Html {
 
                 <div class="panel roster-strip">
                     <div class="section-title">
-                        <span>{format!("CLAN ROSTER ({})", snap.clan_roster.len())}</span>
+                        <span>{if snap.respawning_roster.is_empty() {
+                            format!("CLAN ROSTER ({})", snap.clan_roster.len())
+                        } else {
+                            format!("CLAN ROSTER ({} + {} 🛏)", snap.clan_roster.len(), snap.respawning_roster.len())
+                        }}</span>
                         <span>{"Click to Focus"}</span>
                     </div>
                     <div class="roster-grid">
@@ -500,7 +604,10 @@ pub fn hud(props: &HudProps) -> Html {
                                 UnitKind::Minicopter => "🚁",
                                 UnitKind::HotAirBalloon => "🎈",
                                 _ => match u.role {
-                                    UnitRole::Gatherer => "⛏",
+                                    UnitRole::Gatherer => u
+                                        .preferred_resource
+                                        .map(|r| r.icon())
+                                        .unwrap_or("⛏"),
                                     UnitRole::Guard => "🛡",
                                     UnitRole::Roamer => "⚔",
                                     UnitRole::Idle => "•",
@@ -510,6 +617,31 @@ pub fn hud(props: &HudProps) -> Html {
                                 <div class={classes!("roster-chip", is_sel.then_some("selected"))} onclick={onclick}>
                                     <span>{icon}</span>
                                     <span>{&u.name}</span>
+                                </div>
+                            }
+                        })}
+                        {for snap.respawning_roster.iter().map(|r| {
+                            let jump_pos = r.bag_pos.or(snap.player_tc_pos);
+                            let onclick = Callback::from(move |_| {
+                                if let Some(p) = jump_pos {
+                                    bridge::focus_camera(p.x, p.y);
+                                }
+                            });
+                            let eta_txt = match r.eta_secs {
+                                Some(0) => "now".to_string(),
+                                Some(s) => format!("{}s", s),
+                                None => "no bag".to_string(),
+                            };
+                            let tip = if r.bag_pos.is_some() {
+                                format!("{} is respawning ({}) — click to view dropped kit", r.name, eta_txt)
+                            } else {
+                                format!("{} is respawning ({})", r.name, eta_txt)
+                            };
+                            html! {
+                                <div class="roster-chip respawning" onclick={onclick} title={tip}>
+                                    <span>{"🛏"}</span>
+                                    <span>{&r.name}</span>
+                                    <span class="respawn-eta">{eta_txt}</span>
                                 </div>
                             }
                         })}
@@ -593,13 +725,84 @@ pub fn hud(props: &HudProps) -> Html {
                                             }
                                         })}
                                     </div>
-                                    <div class="btn-row">
-                                        <button class="btn" onclick={make_role_cb(UnitRole::Gatherer, None)}>{"⛏ Gather"}</button>
-                                        <button class="btn" onclick={make_role_cb(UnitRole::Gatherer, Some(ResourceKind::Scrap))}>{"⚙ Scrap"}</button>
-                                        <button class="btn" onclick={make_role_cb(UnitRole::Guard, None)}>{"🛡 Guard"}</button>
-                                        <button class="btn" onclick={make_role_cb(UnitRole::Roamer, None)}>{"⚔ Roamer"}</button>
-                                        <button class={classes!("btn", "rust", (props.mode == UiMode::AttackMove).then_some("active"))} onclick={on_attack_move} title="Attack-Move (F)">{"🎯 Atk-Move"}</button>
-                                    </div>
+                                    {{
+                                        let has_survivors = snap
+                                            .selected_units
+                                            .iter()
+                                            .any(|u| u.kind == UnitKind::Survivor);
+                                        let all_role = |r: UnitRole, pref: Option<ResourceKind>| {
+                                            has_survivors
+                                                && snap
+                                                    .selected_units
+                                                    .iter()
+                                                    .filter(|u| u.kind == UnitKind::Survivor)
+                                                    .all(|u| {
+                                                        u.role == r
+                                                            && (r != UnitRole::Gatherer
+                                                                || u.preferred_resource == pref)
+                                                    })
+                                        };
+                                        html! {
+                                            <>
+                                                <div class="btn-row">
+                                                    {if has_survivors {
+                                                        html! {
+                                                            <>
+                                                                <button
+                                                                    class={classes!("btn", all_role(UnitRole::Gatherer, None).then_some("active"))}
+                                                                    onclick={make_role_cb(UnitRole::Gatherer, None)}
+                                                                    title="Auto-Gather using the enabled resources in the top bar"
+                                                                >
+                                                                    {"⛏ Auto"}
+                                                                </button>
+                                                                <button
+                                                                    class={classes!("btn", all_role(UnitRole::Guard, None).then_some("active"))}
+                                                                    onclick={make_role_cb(UnitRole::Guard, None)}
+                                                                >
+                                                                    {"🛡 Guard"}
+                                                                </button>
+                                                                <button
+                                                                    class={classes!("btn", all_role(UnitRole::Roamer, None).then_some("active"))}
+                                                                    onclick={make_role_cb(UnitRole::Roamer, None)}
+                                                                >
+                                                                    {"⚔ Roamer"}
+                                                                </button>
+                                                            </>
+                                                        }
+                                                    } else {
+                                                        html! {}
+                                                    }}
+                                                    <button class={classes!("btn", "rust", (props.mode == UiMode::AttackMove).then_some("active"))} onclick={on_attack_move} title="Attack-Move (F)">{"🎯 Atk-Move"}</button>
+                                                </div>
+                                                {if has_survivors {
+                                                    html! {
+                                                        <div class="btn-row gather-focus-row">
+                                                            <span class="gather-focus-lbl">{"GATHER:"}</span>
+                                                            {for [
+                                                                (ResourceKind::Wood, "🪵 Wood"),
+                                                                (ResourceKind::Stone, "🪨 Stone"),
+                                                                (ResourceKind::Metal, "⛓ Metal"),
+                                                                (ResourceKind::Scrap, "⚙ Scrap"),
+                                                            ].into_iter().map(|(rk, lbl)| {
+                                                                let active = all_role(UnitRole::Gatherer, Some(rk));
+                                                                html! {
+                                                                    <button
+                                                                        class={classes!("btn", "btn-xs", active.then_some("active"))}
+                                                                        onclick={make_role_cb(UnitRole::Gatherer, Some(rk))}
+                                                                        title={format!("Send selected survivors specifically to gather {}", rk.label())}
+                                                                    >
+                                                                        {lbl}
+                                                                    </button>
+                                                                }
+                                                            })}
+                                                        </div>
+                                                    }
+                                                } else {
+                                                    html! {}
+                                                }}
+                                            </>
+                                        }
+                                    }}
                                 </>
                             }
                         } else if let Some(b) = &snap.selected_building {
@@ -655,8 +858,18 @@ pub fn hud(props: &HudProps) -> Html {
                                     <div class="unit-card">
                                         <div style="display:flex;justify-content:space-between;">
                                             <span>{format!("HP: {:.0} / {:.0}", b.hp, b.max_hp)}</span>
-                                            {if b.decaying {
+                                            {if b.build_pct < 100 {
+                                                html! { <span style="color:var(--amber);">{format!("🔨 BUILDING {}%", b.build_pct)}</span> }
+                                            } else if b.decaying {
                                                 html! { <span style="color:var(--red);">{"DECAYING!"}</span> }
+                                            } else if matches!(b.kind, BuildingKind::Base | BuildingKind::SleepingBag) && is_mine {
+                                                if b.respawn_cd_secs > 0 {
+                                                    html! { <span style="color:var(--amber);">{format!("🛏 BAG CD: {}s", b.respawn_cd_secs)}</span> }
+                                                } else if has_peaks {
+                                                    html! { <span style="color:var(--cyan);">{"ROOF PEAKS • SPAWN READY"}</span> }
+                                                } else {
+                                                    html! { <span style="color:var(--green);">{"🛏 SPAWN READY"}</span> }
+                                                }
                                             } else if has_peaks {
                                                 html! { <span style="color:var(--cyan);">{"ROOF PEAKS ACTIVE"}</span> }
                                             } else {
@@ -679,8 +892,17 @@ pub fn hud(props: &HudProps) -> Html {
                                                 } else {
                                                     html! {}
                                                 }}
-                                                <button class="btn" disabled={b.hp >= b.max_hp - 1.0} onclick={on_repair}>
-                                                    {"🔧 Repair"}
+                                                <button
+                                                    class="btn"
+                                                    disabled={b.hp >= b.max_hp - 1.0 || b.raid_block_secs > 0}
+                                                    onclick={on_repair}
+                                                    title="Repairs +260 HP (blocked for 10s when under raid)"
+                                                >
+                                                    {if b.raid_block_secs > 0 {
+                                                        format!("🔥 Raid Blocked ({}s)", b.raid_block_secs)
+                                                    } else {
+                                                        "🔧 Repair (+260)".to_string()
+                                                    }}
                                                 </button>
                                             </div>
                                         }
@@ -697,9 +919,9 @@ pub fn hud(props: &HudProps) -> Html {
                             html! {
                                 <div style="display:flex;flex-direction:column;justify-content:center;height:100%;color:var(--muted);font-size:11px;gap:5px;">
                                     <div style="font-weight:700;color:var(--text);">{"Command Ready"}</div>
+                                    <div>{"• Click Wood / Stone / Metal / Scrap in the top bar to toggle Auto-Gather priority."}</div>
+                                    <div>{"• Select survivors to assign dedicated Wood, Stone, Metal, or Scrap specialists."}</div>
                                     <div>{"• Drop a Base (B) — auto-evolves from 2x1 up to an Armored Compound."}</div>
-                                    <div>{"• Build a Gunboat or Minicopter to raid the Offshore Oil Rig!"}</div>
-                                    <div>{"• Shoot down the Patrol Helicopter or Bradley APC for Elite Crates & Doctrine XP!"}</div>
                                 </div>
                             }
                         }}
@@ -758,7 +980,7 @@ pub fn hud(props: &HudProps) -> Html {
 
                         {match *tab {
                             DockTab::Build => html! {
-                                <div class="build-grid">
+                                <div class="build-grid" style="grid-template-columns: repeat(4, 1fr);">
                                     {for build_options.iter().map(|&(kind, cost_txt, prereq)| {
                                         let affordable = prereq && res.can_afford(&kind.cost());
                                         let active = props.mode == UiMode::Placing(kind);
@@ -777,33 +999,45 @@ pub fn hud(props: &HudProps) -> Html {
                             },
                             DockTab::Armory => {
                                 let has_sel = !selected_unit_ids.is_empty();
+                                let can_station = has_sel && snap.selected_can_craft;
                                 html! {
-                                    <div class="build-grid">
-                                        <button class="btn build-btn" disabled={!has_sel || !res.can_afford(&WeaponKind::Bow.craft_cost())} onclick={make_weapon_cb(WeaponKind::Bow)}>
-                                            <span class="b-title">{"🏹 Hunting Bow"}</span>
-                                            <span class="b-cost">{"50W • No WB"}</span>
-                                        </button>
-                                        <button class="btn build-btn" disabled={!has_sel || wb < 1 || !res.can_afford(&WeaponKind::Revolver.craft_cost())} onclick={make_weapon_cb(WeaponKind::Revolver)}>
-                                            <span class="b-title">{"🔫 Revolver (T1)"}</span>
-                                            <span class="b-cost">{"40W 50M 25Sc"}</span>
-                                        </button>
-                                        <button class="btn build-btn rust" disabled={!has_sel || wb < 1 || !res.can_afford(&SATCHEL_COST)} onclick={on_craft_satchel}>
-                                            <span class="b-title">{"💣 Satchel / C4 (T1)"}</span>
-                                            <span class="b-cost">{"30W 60S 45M 25Sc"}</span>
-                                        </button>
-                                        <button class="btn build-btn" disabled={!has_sel || wb < 1 || !res.can_afford(&ARMOR_COST)} onclick={on_craft_armor}>
-                                            <span class="b-title">{"🛡 Road Armor (T1)"}</span>
-                                            <span class="b-cost">{"75M 30Sc • +75 HP"}</span>
-                                        </button>
-                                        <button class="btn build-btn" disabled={!has_sel || wb < 2 || !res.can_afford(&WeaponKind::SemiAutoRifle.craft_cost())} onclick={make_weapon_cb(WeaponKind::SemiAutoRifle)}>
-                                            <span class="b-title">{"🎯 SAR Rifle (T2)"}</span>
-                                            <span class="b-cost">{"120M 65Sc"}</span>
-                                        </button>
-                                        <button class="btn build-btn rust" disabled={!has_sel || wb < 2 || !res.can_afford(&WeaponKind::AssaultRifle.craft_cost())} onclick={make_weapon_cb(WeaponKind::AssaultRifle)}>
-                                            <span class="b-title">{"🔥 AK-47 (T2)"}</span>
-                                            <span class="b-cost">{"220M 140Sc"}</span>
-                                        </button>
-                                    </div>
+                                    <>
+                                        {if has_sel && !snap.selected_can_craft {
+                                            html! {
+                                                <div style="font-size:10px;color:var(--amber);margin-bottom:-2px;">
+                                                    {"⚠ Move selected squad near a friendly Base or Armored Car to craft Guns, Armor & Satchels (Bows craft anywhere)."}
+                                                </div>
+                                            }
+                                        } else {
+                                            html! {}
+                                        }}
+                                        <div class="build-grid">
+                                            <button class="btn build-btn" disabled={!has_sel || !res.can_afford(&WeaponKind::Bow.craft_cost())} onclick={make_weapon_cb(WeaponKind::Bow)}>
+                                                <span class="b-title">{"🏹 Hunting Bow"}</span>
+                                                <span class="b-cost">{"50W • Craft Anywhere"}</span>
+                                            </button>
+                                            <button class="btn build-btn" disabled={!can_station || wb < 1 || !res.can_afford(&WeaponKind::Revolver.craft_cost())} onclick={make_weapon_cb(WeaponKind::Revolver)}>
+                                                <span class="b-title">{"🔫 Revolver (T1)"}</span>
+                                                <span class="b-cost">{"40W 50M 25Sc"}</span>
+                                            </button>
+                                            <button class="btn build-btn rust" disabled={!can_station || wb < 1 || !res.can_afford(&SATCHEL_COST)} onclick={on_craft_satchel}>
+                                                <span class="b-title">{"💣 Satchel / C4 (T1)"}</span>
+                                                <span class="b-cost">{"30W 60S 45M 25Sc"}</span>
+                                            </button>
+                                            <button class="btn build-btn" disabled={!can_station || wb < 1 || !res.can_afford(&ARMOR_COST)} onclick={on_craft_armor}>
+                                                <span class="b-title">{"🛡 Road Armor (T1)"}</span>
+                                                <span class="b-cost">{"75M 30Sc • +75 HP"}</span>
+                                            </button>
+                                            <button class="btn build-btn" disabled={!can_station || wb < 2 || !res.can_afford(&WeaponKind::SemiAutoRifle.craft_cost())} onclick={make_weapon_cb(WeaponKind::SemiAutoRifle)}>
+                                                <span class="b-title">{"🎯 SAR Rifle (T2)"}</span>
+                                                <span class="b-cost">{"120M 65Sc"}</span>
+                                            </button>
+                                            <button class="btn build-btn rust" disabled={!can_station || wb < 2 || !res.can_afford(&WeaponKind::AssaultRifle.craft_cost())} onclick={make_weapon_cb(WeaponKind::AssaultRifle)}>
+                                                <span class="b-title">{"🔥 AK-47 (T2)"}</span>
+                                                <span class="b-cost">{"220M 140Sc"}</span>
+                                            </button>
+                                        </div>
+                                    </>
                                 }
                             }
                             DockTab::Vehicles => {

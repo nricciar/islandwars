@@ -72,14 +72,17 @@ pub fn step_movement(world: &mut SimWorld) {
             UnitKind::Bear => {
                 if matches!(world.units[i].order, UnitOrder::None) && world.units[i].repath_cd == 0
                 {
-                    // Mauls any survivor who wanders too close
+                    // Wild forest hazard: mauls careless survivors wandering outside base yards
                     let prey = world
                         .units
                         .iter()
                         .filter(|u| {
                             !u.faction.is_npc_hazard()
                                 && u.kind == UnitKind::Survivor
-                                && u.pos.dist(upos) < 16.0
+                                && u.pos.dist(upos) < 14.0
+                                && !world.buildings.iter().any(|b| {
+                                    b.kind == BuildingKind::Base && b.pos.dist(u.pos) < 16.0
+                                })
                         })
                         .min_by(|a, b| {
                             a.pos
@@ -155,6 +158,8 @@ pub fn step_movement(world: &mut SimWorld) {
         .collect();
     let mut deltas = vec![Vec2::ZERO; n];
 
+    let is_night = world.is_night();
+
     for i in 0..n {
         let u = &mut world.units[i];
         if u.swing_timer > 0.0 {
@@ -162,6 +167,9 @@ pub fn step_movement(world: &mut SimWorld) {
         }
         if u.repath_cd > 0 {
             u.repath_cd -= 1;
+        }
+        if u.recent_hit_cd > 0 {
+            u.recent_hit_cd -= 1;
         }
 
         let mut desired = Vec2::ZERO;
@@ -179,8 +187,9 @@ pub fn step_movement(world: &mut SimWorld) {
 
         if u.path.is_empty() {
             if let UnitOrder::MoveTo(dest) | UnitOrder::AttackMove(dest) = u.order {
-                if u.pos.dist(dest) < 3.0 {
+                if u.pos.dist(dest) < 3.5 {
                     u.order = UnitOrder::None;
+                    u.attack_move_dest = None;
                 }
             }
         }
@@ -201,7 +210,12 @@ pub fn step_movement(world: &mut SimWorld) {
             }
         }
 
-        let speed = u.move_speed * TICK_DT;
+        let night_mult = if is_night && u.kind == UnitKind::Survivor {
+            1.15
+        } else {
+            1.0
+        };
+        let speed = u.move_speed * night_mult * TICK_DT;
         let step = desired.scale(speed).add(sep.scale(speed * 0.45));
         deltas[i] = step;
     }
@@ -229,6 +243,10 @@ pub fn step_movement(world: &mut SimWorld) {
                 world.units[i].pos = cx;
             } else if world.map.is_passable_for(cy, domain) {
                 world.units[i].pos = cy;
+            } else if !world.units[i].path.is_empty() {
+                // Snagged on an impassable shoreline/cliff edge: clear path to trigger clean A* detour!
+                world.units[i].path.clear();
+                world.units[i].repath_cd = world.units[i].repath_cd.min(4);
             }
         }
 
@@ -255,9 +273,19 @@ pub fn step_movement(world: &mut SimWorld) {
         }
     }
 
-    for (vid, cfaction, _cid, vpos) in roadkills {
+    for (vid, cfaction, cid, vpos) in roadkills {
         if let Some(u) = world.units.iter_mut().find(|u| u.id == vid) {
             u.hp -= 45.0;
+            u.recent_hit_cd = 120;
+            u.last_hit_by = Some((cfaction, Some(cid)));
+            if u.hp > 0.0
+                && matches!(
+                    u.order,
+                    UnitOrder::None | UnitOrder::Gather(_) | UnitOrder::ReturnToTc
+                )
+            {
+                u.order = UnitOrder::AttackEntity(cid);
+            }
             world.push_fx(FxKind::Roadkill, vpos, 45, cfaction.0);
         }
     }
