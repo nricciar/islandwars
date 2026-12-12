@@ -61,7 +61,7 @@ pub fn hud(props: &HudProps) -> Html {
     let drop_m = snap.next_airdrop_secs / 60;
     let drop_s = snap.next_airdrop_secs % 60;
     let day_label = if snap.time_of_day > 0.22 && snap.time_of_day < 0.72 {
-        "☀ DAY"
+        "☀\u{fe0f} DAY"
     } else if snap.time_of_day >= 0.72 && snap.time_of_day < 0.84 {
         "🌇 DUSK"
     } else {
@@ -476,7 +476,7 @@ pub fn hud(props: &HudProps) -> Html {
                             >
                                 <span class={classes!("res-dot", dot_cls)} />
                                 <span>{amt}</span>
-                                <span class="res-prio-tag">{if on { "⛏" } else { "×" }}</span>
+                                <span class="res-prio-tag">{if on { "⛏\u{fe0f}" } else { "×" }}</span>
                             </button>
                         }
                     })}
@@ -495,9 +495,9 @@ pub fn hud(props: &HudProps) -> Html {
                     </span>
                     {if let Some(rsecs) = snap.player_respawn_secs {
                         let q_txt = if snap.player_respawn_queue > 1 {
-                            format!("🛏 {}s ×{}", rsecs, snap.player_respawn_queue)
+                            format!("🛏\u{fe0f} {}s ×{}", rsecs, snap.player_respawn_queue)
                         } else {
-                            format!("🛏 {}s", rsecs)
+                            format!("🛏\u{fe0f} {}s", rsecs)
                         };
                         html! {
                             <span class="stat-pill" style="border-color:var(--cyan);color:#67e8f9;" title="Dead clanmates waiting on Sleeping Bag / Base cooldowns">
@@ -507,7 +507,7 @@ pub fn hud(props: &HudProps) -> Html {
                     } else if snap.player_respawn_queue > 0 {
                         html! {
                             <span class="stat-pill" style="border-color:var(--cyan);color:#67e8f9;" title="Dead clanmates respawning at available Sleeping Bag / Base">
-                                {format!("🛏 ×{}", snap.player_respawn_queue)}
+                                {format!("🛏\u{fe0f} ×{}", snap.player_respawn_queue)}
                             </span>
                         }
                     } else {
@@ -530,7 +530,7 @@ pub fn hud(props: &HudProps) -> Html {
                         {if snap.is_night {
                             format!("🌙 {:02}:{:02}", mins, secs)
                         } else {
-                            let icon = if day_label.starts_with('☀') { "☀" } else { "🌇" };
+                            let icon = if day_label.starts_with('☀') { "☀\u{fe0f}" } else { "🌇" };
                             format!("{} {:02}:{:02}", icon, mins, secs)
                         }}
                     </span>
@@ -552,7 +552,7 @@ pub fn hud(props: &HudProps) -> Html {
                         {format!("{}x", props.speed_mult)}
                     </button>
                     <button class={classes!("btn", props.paused.then_some("active"))} onclick={on_toggle_pause} title="Pause / Resume">
-                        {if props.paused { "▶" } else { "⏸" }}
+                        {if props.paused { "▶\u{fe0f}" } else { "⏸\u{fe0f}" }}
                     </button>
                     <div class="audio-anchor">
                         <button
@@ -604,7 +604,7 @@ pub fn hud(props: &HudProps) -> Html {
                                             {format!("♪ {}", *track_name)}
                                         </span>
                                         <button class="btn btn-xs" onclick={on_next_track} title="Next Soundtrack Track">
-                                            {"⏭"}
+                                            {"⏭\u{fe0f}"}
                                         </button>
                                     </div>
                                 </div>
@@ -622,13 +622,13 @@ pub fn hud(props: &HudProps) -> Html {
                 UiMode::Placing(kind) => html! {
                     <div class="mode-banner">
                         {format!("PLACING: {} — Left-Click to Build • Right-Click/ESC to Cancel", kind.label())}
-                        <button class="btn" style="margin-left:10px;padding:2px 8px;" onclick={on_cancel_mode.clone()}>{"Cancel"}</button>
+                        <button class="btn" style="margin-left:10px;" onclick={on_cancel_mode.clone()}>{"Cancel"}</button>
                     </div>
                 },
                 UiMode::AttackMove => html! {
                     <div class="mode-banner">
                         {"ATTACK-MOVE MODE — Right-Click anywhere to sweep & engage hostiles"}
-                        <button class="btn" style="margin-left:10px;padding:2px 8px;" onclick={on_cancel_mode}>{"Cancel"}</button>
+                        <button class="btn" style="margin-left:10px;" onclick={on_cancel_mode}>{"Cancel"}</button>
                     </div>
                 },
                 UiMode::Normal if snap.patrol_heli_active => html! {
@@ -728,9 +728,9 @@ pub fn hud(props: &HudProps) -> Html {
                         <span>{if snap.respawning_roster.is_empty() {
                             format!("CLAN ROSTER ({})", snap.clan_roster.len())
                         } else {
-                            format!("CLAN ROSTER ({} + {} 🛏)", snap.clan_roster.len(), snap.respawning_roster.len())
+                            format!("CLAN ROSTER ({} + {} 🛏\u{fe0f})", snap.clan_roster.len(), snap.respawning_roster.len())
                         }}</span>
-                        <span>{"Click to Focus"}</span>
+                        <span>{"Ctrl+Click Multi"}</span>
                     </div>
                     <div class="roster-grid">
                         {for snap.clan_roster.iter().map(|u| {
@@ -738,8 +738,9 @@ pub fn hud(props: &HudProps) -> Html {
                             let uid = u.id;
                             let eng = props.engine.clone();
                             let refresh = props.on_refresh.clone();
-                            let onclick = Callback::from(move |_| {
-                                eng.borrow_mut().select_roster_unit(uid, true);
+                            let onclick = Callback::from(move |e: MouseEvent| {
+                                let additive = e.ctrl_key() || e.shift_key() || e.meta_key();
+                                eng.borrow_mut().select_roster_unit(uid, !additive, additive);
                                 refresh.emit(());
                             });
                             let icon = match u.kind {
@@ -751,14 +752,18 @@ pub fn hud(props: &HudProps) -> Html {
                                     UnitRole::Gatherer => u
                                         .preferred_resource
                                         .map(|r| r.icon())
-                                        .unwrap_or("⛏"),
-                                    UnitRole::Guard => "🛡",
-                                    UnitRole::Roamer => "⚔",
+                                        .unwrap_or("⛏\u{fe0f}"),
+                                    UnitRole::Guard => "🛡\u{fe0f}",
+                                    UnitRole::Roamer => "⚔\u{fe0f}",
                                     UnitRole::Idle => "•",
                                 },
                             };
                             html! {
-                                <div class={classes!("roster-chip", is_sel.then_some("selected"))} onclick={onclick}>
+                                <div
+                                    class={classes!("roster-chip", is_sel.then_some("selected"))}
+                                    onclick={onclick}
+                                    title="Click to select & focus • Ctrl/Shift+Click to add/remove from selection"
+                                >
                                     <span>{icon}</span>
                                     <span>{&u.name}</span>
                                 </div>
@@ -783,7 +788,7 @@ pub fn hud(props: &HudProps) -> Html {
                             };
                             html! {
                                 <div class="roster-chip respawning" onclick={onclick} title={tip}>
-                                    <span>{"🛏"}</span>
+                                    <span>{"🛏\u{fe0f}"}</span>
                                     <span>{&r.name}</span>
                                     <span class="respawn-eta">{eta_txt}</span>
                                 </div>
@@ -863,7 +868,7 @@ pub fn hud(props: &HudProps) -> Html {
                                                     </div>
                                                     <div style="font-size:10px;color:var(--muted);display:flex;justify-content:space-between;">
                                                         <span>{&u.status_label}</span>
-                                                        <span>{format!("{}{}", if u.has_armor { "🛡 " } else { "" }, if u.satchels > 0 { format!("💣x{}", u.satchels) } else { String::new() })}</span>
+                                                        <span>{format!("{}{}", if u.has_armor { "🛡\u{fe0f} " } else { "" }, if u.satchels > 0 { format!("💣x{}", u.satchels) } else { String::new() })}</span>
                                                     </div>
                                                 </div>
                                             }
@@ -897,37 +902,43 @@ pub fn hud(props: &HudProps) -> Html {
                                                                     onclick={make_role_cb(UnitRole::Gatherer, None)}
                                                                     title="Auto-Gather using the enabled resources in the top bar"
                                                                 >
-                                                                    {"⛏ Auto"}
+                                                                    <span class="btn-icon">{"⛏\u{fe0f}"}</span>
+                                                                    <span>{"Auto"}</span>
                                                                 </button>
                                                                 <button
                                                                     class={classes!("btn", all_role(UnitRole::Guard, None).then_some("active"))}
                                                                     onclick={make_role_cb(UnitRole::Guard, None)}
                                                                 >
-                                                                    {"🛡 Guard"}
+                                                                    <span class="btn-icon">{"🛡\u{fe0f}"}</span>
+                                                                    <span>{"Guard"}</span>
                                                                 </button>
                                                                 <button
                                                                     class={classes!("btn", all_role(UnitRole::Roamer, None).then_some("active"))}
                                                                     onclick={make_role_cb(UnitRole::Roamer, None)}
                                                                 >
-                                                                    {"⚔ Roamer"}
+                                                                    <span class="btn-icon">{"⚔\u{fe0f}"}</span>
+                                                                    <span>{"Roamer"}</span>
                                                                 </button>
                                                             </>
                                                         }
                                                     } else {
                                                         html! {}
                                                     }}
-                                                    <button class={classes!("btn", "rust", (props.mode == UiMode::AttackMove).then_some("active"))} onclick={on_attack_move} title="Attack-Move (F)">{"🎯 Atk-Move"}</button>
+                                                    <button class={classes!("btn", "rust", (props.mode == UiMode::AttackMove).then_some("active"))} onclick={on_attack_move} title="Attack-Move (F)">
+                                                        <span class="btn-icon">{"🎯"}</span>
+                                                        <span>{"Atk-Move"}</span>
+                                                    </button>
                                                 </div>
                                                 {if has_survivors {
                                                     html! {
                                                         <div class="btn-row gather-focus-row">
                                                             <span class="gather-focus-lbl">{"GATHER:"}</span>
                                                             {for [
-                                                                (ResourceKind::Wood, "🪵 Wood"),
-                                                                (ResourceKind::Stone, "🪨 Stone"),
-                                                                (ResourceKind::Metal, "⛓ Metal"),
-                                                                (ResourceKind::Scrap, "⚙ Scrap"),
-                                                            ].into_iter().map(|(rk, lbl)| {
+                                                                (ResourceKind::Wood, "🪵", "Wood"),
+                                                                (ResourceKind::Stone, "🪨", "Stone"),
+                                                                (ResourceKind::Metal, "⛓\u{fe0f}", "Metal"),
+                                                                (ResourceKind::Scrap, "⚙\u{fe0f}", "Scrap"),
+                                                            ].into_iter().map(|(rk, icon, lbl)| {
                                                                 let active = all_role(UnitRole::Gatherer, Some(rk));
                                                                 html! {
                                                                     <button
@@ -935,7 +946,8 @@ pub fn hud(props: &HudProps) -> Html {
                                                                         onclick={make_role_cb(UnitRole::Gatherer, Some(rk))}
                                                                         title={format!("Send selected survivors specifically to gather {}", rk.label())}
                                                                     >
-                                                                        {lbl}
+                                                                        <span class="btn-icon">{icon}</span>
+                                                                        <span>{lbl}</span>
                                                                     </button>
                                                                 }
                                                             })}
@@ -1008,11 +1020,11 @@ pub fn hud(props: &HudProps) -> Html {
                                                 html! { <span style="color:var(--red);">{"DECAYING!"}</span> }
                                             } else if matches!(b.kind, BuildingKind::Base | BuildingKind::SleepingBag) && is_mine {
                                                 if b.respawn_cd_secs > 0 {
-                                                    html! { <span style="color:var(--amber);">{format!("🛏 BAG CD: {}s", b.respawn_cd_secs)}</span> }
+                                                    html! { <span style="color:var(--amber);">{format!("🛏\u{fe0f} BAG CD: {}s", b.respawn_cd_secs)}</span> }
                                                 } else if has_peaks {
                                                     html! { <span style="color:var(--cyan);">{"ROOF PEAKS • SPAWN READY"}</span> }
                                                 } else {
-                                                    html! { <span style="color:var(--green);">{"🛏 SPAWN READY"}</span> }
+                                                    html! { <span style="color:var(--green);">{"🛏\u{fe0f} SPAWN READY"}</span> }
                                                 }
                                             } else if has_peaks {
                                                 html! { <span style="color:var(--cyan);">{"ROOF PEAKS ACTIVE"}</span> }
@@ -1030,7 +1042,7 @@ pub fn hud(props: &HudProps) -> Html {
                                                 {if let (Some(next_lbl), Some(cost)) = (&b.next_upgrade_label, &b.next_tier_cost) {
                                                     html! {
                                                         <button class="btn" disabled={!can_afford_up} onclick={on_upgrade}>
-                                                            {format!("⬆ Evolve {} ({})", next_lbl, cost.short_label())}
+                                                            {format!("⬆\u{fe0f} Evolve {} ({})", next_lbl, cost.short_label())}
                                                         </button>
                                                     }
                                                 } else {
@@ -1082,7 +1094,7 @@ pub fn hud(props: &HudProps) -> Html {
                                         Callback::from(move |_| tab.set(DockTab::Build))
                                     }}
                                 >
-                                    {"🏗 Base"}
+                                    {"🏗\u{fe0f} Base"}
                                 </button>
                                 <button
                                     class={classes!("btn", (*tab == DockTab::Armory).then_some("active"))}
@@ -1109,7 +1121,7 @@ pub fn hud(props: &HudProps) -> Html {
                                     onclick={on_toggle_auto_expand}
                                     title={next_base_hint.clone()}
                                 >
-                                    {if snap.player_auto_expand { "⚡ Auto" } else { "⏸ Manual" }}
+                                    {if snap.player_auto_expand { "⚡ Auto" } else { "⏸\u{fe0f} Manual" }}
                                 </button>
                                 <button
                                     class="btn rust"
@@ -1149,7 +1161,7 @@ pub fn hud(props: &HudProps) -> Html {
                                         {if has_sel && !snap.selected_can_craft {
                                             html! {
                                                 <div style="font-size:10px;color:var(--amber);margin-bottom:-2px;">
-                                                    {"⚠ Move selected squad near a friendly Base or Armored Car to craft Guns, Armor & Satchels (Bows craft anywhere)."}
+                                                    {"⚠\u{fe0f} Move selected squad near a friendly Base or Armored Car to craft Guns, Armor & Satchels (Bows craft anywhere)."}
                                                 </div>
                                             }
                                         } else {
@@ -1169,7 +1181,7 @@ pub fn hud(props: &HudProps) -> Html {
                                                 <span class="b-cost">{"30W 60S 45M 25Sc"}</span>
                                             </button>
                                             <button class="btn build-btn" disabled={!can_station || wb < 1 || !res.can_afford(&ARMOR_COST)} onclick={on_craft_armor}>
-                                                <span class="b-title">{"🛡 Road Armor (T1)"}</span>
+                                                <span class="b-title">{"🛡\u{fe0f} Road Armor (T1)"}</span>
                                                 <span class="b-cost">{"75M 30Sc • +75 HP"}</span>
                                             </button>
                                             <button class="btn build-btn" disabled={!can_station || wb < 2 || !res.can_afford(&WeaponKind::SemiAutoRifle.craft_cost())} onclick={make_weapon_cb(WeaponKind::SemiAutoRifle)}>

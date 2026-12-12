@@ -232,7 +232,7 @@ impl ClanPerk {
 
     pub fn icon(self) -> &'static str {
         match self {
-            Self::JackhammerEconomy => "⛏",
+            Self::JackhammerEconomy => "⛏\u{fe0f}",
             Self::IncendiaryAmmo => "🔥",
             Self::C4Mastery => "💣",
             Self::AcePilots => "🚁",
@@ -444,8 +444,8 @@ impl ResourceKind {
         match self {
             ResourceKind::Wood => "🪵",
             ResourceKind::Stone => "🪨",
-            ResourceKind::Metal => "⛓",
-            ResourceKind::Scrap => "⚙",
+            ResourceKind::Metal => "⛓\u{fe0f}",
+            ResourceKind::Scrap => "⚙\u{fe0f}",
         }
     }
 }

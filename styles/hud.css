@@ -141,8 +141,10 @@ html, body {
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 700;
+  line-height: 1;
   white-space: nowrap;
-  padding: 2px 6px;
+  height: 22px;
+  padding: 0 6px;
   border-radius: 5px;
   cursor: pointer;
   color: var(--text);
@@ -180,9 +182,13 @@ html, body {
 .dot-scrap { background: #fb923c; }
 
 .stat-pill {
+  display: inline-flex;
+  align-items: center;
   font-family: var(--font-mono);
   font-size: 11px;
-  padding: 2px 6px;
+  line-height: 1;
+  height: 22px;
+  padding: 0 6px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -210,7 +216,8 @@ html, body {
 
 .top-actions .btn {
   white-space: nowrap;
-  padding: 4px 7px;
+  padding: 0 7px;
+  height: 24px;
   font-size: 11px;
 }
 
@@ -283,15 +290,28 @@ html, body {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 6px 10px;
+  padding: 0 10px;
+  height: 28px;
+  font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.12s ease;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
+}
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.3em;
+  height: 1.3em;
+  line-height: 1;
+  flex-shrink: 0;
 }
 .btn:hover:not(:disabled) {
   border-color: var(--cyan);
@@ -377,7 +397,9 @@ html, body {
 }
 .roster-chip {
   font-size: 11px;
-  padding: 4px 7px;
+  line-height: 1;
+  height: 24px;
+  padding: 0 7px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--border);
@@ -525,8 +547,14 @@ html, body {
 }
 
 .btn-xs {
-  padding: 4px 7px;
+  padding: 0 7px;
+  height: 24px;
   font-size: 11px;
+  gap: 4px;
+}
+
+.gather-focus-row .btn-xs {
+  min-width: 68px;
 }
 
 .build-panel {
@@ -547,6 +575,9 @@ html, body {
 }
 
 .build-btn {
+  height: auto;
+  white-space: normal;
+  line-height: 1.25;
   flex-direction: column;
   align-items: flex-start;
   padding: 6px 8px;
@@ -578,6 +609,10 @@ html, body {
   letter-spacing: 0.04em;
   box-shadow: 0 4px 16px rgba(234, 88, 12, 0.45);
   pointer-events: auto;
+}
+.mode-banner .btn {
+  height: 22px;
+  padding: 0 8px;
 }
 
 /* ---- VICTORY / DEFEAT OVERLAY ---- */
@@ -614,6 +649,9 @@ html, body {
   color: var(--muted);
   font-size: 14px;
   margin-bottom: 18px;
+}
+.outcome-card .btn {
+  height: auto;
 }
 
 /* ---- CONTROLS HINT ---- */

@@ -76,6 +76,7 @@ class IslandRenderer {
     this.raycaster = new THREE.Raycaster();
     this.mouseNdc = new THREE.Vector2();
     this.isDraggingBox = false;
+    this.dragAdditive = false;
     this.isOrbiting = false;
     this.dragStart = { x: 0, y: 0 };
     this.dragEnd = { x: 0, y: 0 };
@@ -2070,6 +2071,7 @@ class IslandRenderer {
           return;
         }
         this.isDraggingBox = true;
+        this.dragAdditive = e.shiftKey || e.ctrlKey || e.metaKey;
         this.dragStart = { x: e.clientX, y: e.clientY };
         this.dragEnd = { x: e.clientX, y: e.clientY };
       } else if (e.button === 2) {
@@ -2139,6 +2141,8 @@ class IslandRenderer {
       }
       if (e.button === 0 && this.isDraggingBox) {
         this.isDraggingBox = false;
+        const additive = this.dragAdditive || e.shiftKey || e.ctrlKey || e.metaKey;
+        this.dragAdditive = false;
         if (this.marqueeEl) this.marqueeEl.style.display = "none";
 
         const dist = Math.hypot(this.dragEnd.x - this.dragStart.x, this.dragEnd.y - this.dragStart.y);
@@ -2157,7 +2161,7 @@ class IslandRenderer {
             }
           }
           if (this.callbacks.onBoxSelect) {
-            this.callbacks.onBoxSelect(new Uint32Array(picked), e.shiftKey);
+            this.callbacks.onBoxSelect(new Uint32Array(picked), additive);
           }
         } else {
           // Single click pick
@@ -2168,7 +2172,7 @@ class IslandRenderer {
               hit ? hit.type : "none",
               hit ? hit.id : 0,
               hit ? hit.faction : 255,
-              e.shiftKey
+              additive
             );
           }
         }

@@ -200,6 +200,8 @@ impl GameEngine {
         if !additive {
             self.selected_units.clear();
             self.selected_building = None;
+        } else if !picked.is_empty() {
+            self.selected_building = None;
         }
         for id in picked {
             if !self.selected_units.contains(&id) {
@@ -223,8 +225,10 @@ impl GameEngine {
                 self.selected_units = vec![eid];
             }
         } else if hit_type == "building" {
-            self.selected_units.clear();
-            self.selected_building = Some(EntityId(id));
+            if !additive || self.selected_units.is_empty() {
+                self.selected_units.clear();
+                self.selected_building = Some(EntityId(id));
+            }
         } else if !additive {
             self.selected_units.clear();
             self.selected_building = None;
@@ -362,9 +366,17 @@ impl GameEngine {
         self.hud_dirty = true;
     }
 
-    pub fn select_roster_unit(&mut self, id: EntityId, focus: bool) {
+    pub fn select_roster_unit(&mut self, id: EntityId, focus: bool, additive: bool) {
         self.selected_building = None;
-        self.selected_units = vec![id];
+        if additive {
+            if let Some(pos) = self.selected_units.iter().position(|x| *x == id) {
+                self.selected_units.remove(pos);
+            } else {
+                self.selected_units.push(id);
+            }
+        } else {
+            self.selected_units = vec![id];
+        }
         if focus {
             if let Some(u) = self.world.units.iter().find(|u| u.id == id) {
                 bridge::focus_camera(u.pos.x, u.pos.y);
