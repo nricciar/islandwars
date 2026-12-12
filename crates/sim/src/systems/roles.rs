@@ -90,18 +90,20 @@ pub fn step_roles_and_gathering(world: &mut SimWorld) {
         }
 
         // ---- BASE RADIUS AUTO-DEFEND ----
-        let can_auto_defend_base =
-            !matches!(cur_order, UnitOrder::AttackEntity(_) | UnitOrder::MoveTo(_));
+        let can_auto_defend_base = !matches!(
+            cur_order,
+            UnitOrder::AttackEntity(_) | UnitOrder::MoveTo(_) | UnitOrder::Build(_)
+        );
         if can_auto_defend_base && world.tick % 6 == (i as u64 % 6) {
             if let Some(&(_, base_pos)) = bases
                 .iter()
-                .find(|&&(bf, bp)| bf == faction && upos.dist(bp) <= TC_TERRITORY_RADIUS + 2.0)
+                .find(|&&(bf, bp)| bf == faction && upos.dist(bp) <= TC_TERRITORY_RADIUS)
             {
                 if let Some((eid, epos)) = find_nearest_enemy_unit(
                     world,
                     faction,
                     base_pos,
-                    TC_TERRITORY_RADIUS + 4.0,
+                    TC_TERRITORY_RADIUS,
                     upos,
                     can_hit_air,
                     is_flying,
@@ -581,8 +583,10 @@ pub fn step_roles_and_gathering(world: &mut SimWorld) {
                 if upos.dist(bpos) <= reach {
                     world.units[i].path.clear();
                     world.units[i].yaw = bpos.sub(upos).angle();
-                    // 7.0 seconds (140 ticks) solo to hammer a Clan Base to 100%; stacks with multiple builders!
-                    let step = 1.0 / 140.0;
+                    // Build time scales per deployable (3s Bag, 5s WB1, 5.5s Tower, 7s Base/WB2, 8s Turret/SAM);
+                    // multiple survivors hammering together build proportionally faster!
+                    let bkind = world.buildings[b_idx].kind;
+                    let step = 1.0 / bkind.build_ticks();
                     let max_hp = world.buildings[b_idx].max_hp;
                     world.buildings[b_idx].build_progress =
                         (world.buildings[b_idx].build_progress + step).min(1.0);
@@ -593,7 +597,7 @@ pub fn step_roles_and_gathering(world: &mut SimWorld) {
                         world.units[i].swing_timer = 1.0;
                         world.push_fx(FxKind::Build, bpos, 0, faction.0);
                     }
-                    // Hammering noise periodically aggros nearby hostile NPCs to contest the Base!
+                    // Hammering noise periodically aggros nearby rival fighters & Grubs to contest it!
                     if world.tick % 28 == (i as u64 % 28) {
                         world.aggro_nearby_hostiles_to_construction(faction, building_id, bpos);
                     }
@@ -604,13 +608,34 @@ pub fn step_roles_and_gathering(world: &mut SimWorld) {
                         world.units[i].path.clear();
                         world.push_fx(FxKind::Upgrade, bpos, 0, 0);
                         if faction == PLAYER_FACTION {
-                            world.push_event(
-                                EventSeverity::Good,
-                                "Wood 2x1 Base completed! Spawns, crafting & territory active!"
-                                    .into(),
-                                Some(bpos),
+                            let msg = match bkind {
+                                BuildingKind::Base => {
+                                    "Wood 2x1 Base completed! Spawns, crafting & territory active!"
+                                        .to_string()
+                                }
+                                BuildingKind::WorkbenchT1 => {
+                                    "Workbench T1 online! Guns, Boats, Cars, Balloons & Turrets unlocked!"
+                                        .to_string()
+                                }
+                                BuildingKind::WorkbenchT2 => {
+                                    "Workbench T2 online! SAR, AK-47 & Minicopters unlocked!"
+                                        .to_string()
+                                }
+                                BuildingKind::SamSite => {
+                                    "SAM Site completed & armed! Anti-air defense online."
+                                        .to_string()
+                                }
+                                BuildingKind::AutoTurret => {
+                                    "Auto-Turret completed & armed! Ground defense online."
+                                        .to_string()
+                                }
+                                _ => format!("{} completed!", bkind.label()),
+                            };
+                            world.push_event(EventSeverity::Good, msg, Some(bpos));
+                            world.grant_xp(
+                                PLAYER_FACTION,
+                                if bkind == BuildingKind::Base { 25 } else { 20 },
                             );
-                            world.grant_xp(PLAYER_FACTION, 25);
                         }
                     }
                 } else if world.units[i].path.is_empty() && world.units[i].repath_cd == 0 {
@@ -828,6 +853,14 @@ fn find_nearest_enemy_unit(
             }
             if avoid_bosses && u.kind.is_boss() {
                 return false;
+            }
+            // Don't suicide-charge passive wild Bears wandering outside your base/personal space!
+            // Only auto-engage a Bear if it is actively attacking one of your clanmates OR within 9 tiles!
+            if u.kind == UnitKind::Bear {
+                let bear_hunting_ally = matches!(u.order, UnitOrder::AttackEntity(tid) if world.units.iter().any(|ally| ally.id == tid && ally.faction == faction));
+                if !bear_hunting_ally && u.pos.dist(unit_pos) > 9.0 {
+                    return false;
+                }
             }
             if u.kind.is_flying() && !can_hit_air {
                 return false;

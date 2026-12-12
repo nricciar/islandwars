@@ -569,7 +569,7 @@ impl SimWorld {
     pub fn faction_wb_tier(&self, faction: FactionId) -> u8 {
         let mut tier = 0;
         for b in &self.buildings {
-            if b.faction == faction {
+            if b.faction == faction && b.is_complete() {
                 if b.kind == BuildingKind::WorkbenchT2 {
                     return 2;
                 } else if b.kind == BuildingKind::WorkbenchT1 {
@@ -613,7 +613,7 @@ impl SimWorld {
         }
     }
 
-    /// Alerts & aggros nearby hostile NPCs / rival fighters onto a newly placed or hammered Base!
+    /// Alerts & aggros nearby hostile rival fighters & Grubs onto a newly placed or hammered deployable!
     pub fn aggro_nearby_hostiles_to_construction(
         &mut self,
         builder_faction: FactionId,
@@ -627,15 +627,14 @@ impl SimWorld {
             .iter()
             .enumerate()
             .filter(|(_, u)| {
-                if u.hp <= 0.0 || u.faction == builder_faction || u.kind.is_boss() {
+                if u.hp <= 0.0
+                    || u.faction == builder_faction
+                    || u.kind.is_boss()
+                    || u.kind == UnitKind::Bear
+                {
                     return false;
                 }
-                let r = if u.kind == UnitKind::Bear {
-                    18.0
-                } else {
-                    aggro_radius
-                };
-                if u.pos.dist(site_pos) > r {
+                if u.pos.dist(site_pos) > aggro_radius {
                     return false;
                 }
                 // Don't pull Gatherers or units already fighting something closer
@@ -653,41 +652,12 @@ impl SimWorld {
         for idx in hostiles {
             let start = self.units[idx].pos;
             let domain = self.units[idx].kind.domain();
-            let ukind = self.units[idx].kind;
-            // Bears attack the nearby builder survivor (since Bears don't chew buildings);
-            // armed NPCs / rivals rush either the builder or the fragile construction site!
-            let target_id = if ukind == UnitKind::Bear {
-                self.units
-                    .iter()
-                    .filter(|u| {
-                        u.faction == builder_faction
-                            && u.kind == UnitKind::Survivor
-                            && u.pos.dist(site_pos) <= 18.0
-                    })
-                    .min_by(|a, b| {
-                        a.pos
-                            .dist_sq(start)
-                            .partial_cmp(&b.pos.dist_sq(start))
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                    .map(|u| u.id)
-            } else {
-                Some(site_id)
-            };
-            if let Some(tid) = target_id {
-                let tpos = self
-                    .units
-                    .iter()
-                    .find(|u| u.id == tid)
-                    .map(|u| u.pos)
-                    .unwrap_or(site_pos);
-                let path = self
-                    .map
-                    .find_path_domain(start, tpos, &self.blocked_grid, domain);
-                self.units[idx].order = UnitOrder::AttackEntity(tid);
-                self.units[idx].path = path;
-                self.units[idx].repath_cd = 15;
-            }
+            let path = self
+                .map
+                .find_path_domain(start, site_pos, &self.blocked_grid, domain);
+            self.units[idx].order = UnitOrder::AttackEntity(site_id);
+            self.units[idx].path = path;
+            self.units[idx].repath_cd = 15;
         }
     }
 
@@ -744,16 +714,6 @@ impl SimWorld {
                     return false;
                 }
             }
-            // Requires at least one living friendly Survivor nearby to walk over and build the Base!
-            let has_nearby_builder = self.units.iter().any(|u| {
-                u.faction == faction
-                    && u.kind == UnitKind::Survivor
-                    && u.hp > 0.0
-                    && u.pos.dist(pos) <= BASE_BUILD_PROXIMITY
-            });
-            if !has_nearby_builder {
-                return false;
-            }
         } else {
             let in_friendly_base = self.buildings.iter().any(|b| {
                 b.faction == faction
@@ -764,6 +724,16 @@ impl SimWorld {
             if !in_friendly_base {
                 return false;
             }
+        }
+        // ALL deployables require at least one living friendly Survivor nearby to construct them!
+        let has_nearby_builder = self.units.iter().any(|u| {
+            u.faction == faction
+                && u.kind == UnitKind::Survivor
+                && u.hp > 0.0
+                && u.pos.dist(pos) <= BASE_BUILD_PROXIMITY
+        });
+        if !has_nearby_builder {
+            return false;
         }
         true
     }
@@ -961,13 +931,8 @@ impl SimWorld {
 
                 let id = self.alloc_id();
                 let max_hp = kind.base_hp();
-                let is_base = kind == BuildingKind::Base;
-                let init_progress = if is_base { 0.0 } else { 1.0 };
-                let init_hp = if is_base {
-                    (max_hp * 0.15).max(50.0)
-                } else {
-                    max_hp
-                };
+                // ALL deployables start fragile at 0% construction & require a survivor to build!
+                let init_hp = (max_hp * 0.15).max(35.0);
                 self.buildings.push(Building {
                     id,
                     faction,
@@ -980,70 +945,51 @@ impl SimWorld {
                     attack_cd: 0,
                     respawn_cd: 0,
                     raid_block_ticks: 0,
-                    build_progress: init_progress,
+                    build_progress: 0.0,
                     decaying: false,
                 });
                 self.blocked_dirty = true;
                 self.push_fx(FxKind::Build, pos, 0, faction.0);
 
-                if is_base {
-                    // Dispatch nearest friendly survivor within range to actually hammer the Base up!
-                    if let Some(b_idx) = self
-                        .units
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, u)| {
-                            u.faction == faction
-                                && u.kind == UnitKind::Survivor
-                                && u.hp > 0.0
-                                && u.pos.dist(pos) <= BASE_BUILD_PROXIMITY
-                        })
-                        .min_by(|(_, a), (_, b)| {
-                            a.pos
-                                .dist_sq(pos)
-                                .partial_cmp(&b.pos.dist_sq(pos))
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        })
-                        .map(|(idx, _)| idx)
-                    {
-                        let start = self.units[b_idx].pos;
-                        let path = self.map.find_path(start, pos, &self.blocked_grid);
-                        self.units[b_idx].order = UnitOrder::Build(id);
-                        self.units[b_idx].attack_move_dest = None;
-                        self.units[b_idx].path = path;
-                        self.units[b_idx].repath_cd = 15;
-                    }
-                    // Placing a Base foundation makes noise and aggros nearby hostile NPCs!
-                    self.aggro_nearby_hostiles_to_construction(faction, id, pos);
+                // Dispatch nearest friendly survivor within range to actually construct it!
+                if let Some(b_idx) = self
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, u)| {
+                        u.faction == faction
+                            && u.kind == UnitKind::Survivor
+                            && u.hp > 0.0
+                            && u.pos.dist(pos) <= BASE_BUILD_PROXIMITY
+                    })
+                    .min_by(|(_, a), (_, b)| {
+                        a.pos
+                            .dist_sq(pos)
+                            .partial_cmp(&b.pos.dist_sq(pos))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|(idx, _)| idx)
+                {
+                    let start = self.units[b_idx].pos;
+                    let path = self.map.find_path(start, pos, &self.blocked_grid);
+                    self.units[b_idx].order = UnitOrder::Build(id);
+                    self.units[b_idx].attack_move_dest = None;
+                    self.units[b_idx].path = path;
+                    self.units[b_idx].repath_cd = 15;
                 }
+                // Placing a deployable draws attention from nearby rival fighters & Grubs!
+                self.aggro_nearby_hostiles_to_construction(faction, id, pos);
 
                 if faction == PLAYER_FACTION {
-                    let msg = match kind {
-                        BuildingKind::Base => {
-                            "Base foundation laid! Survivor is building (watch for aggroed hostiles!)."
-                                .to_string()
-                        }
-                        BuildingKind::WorkbenchT1 => {
-                            "Workbench T1 online! Guns, Boats, Cars, Balloons & SAM Sites unlocked!"
-                                .to_string()
-                        }
-                        BuildingKind::WorkbenchT2 => {
-                            "Workbench T2 online! SAR, AK-47 & Minicopters unlocked!".to_string()
-                        }
-                        BuildingKind::SamSite => {
-                            "SAM Site armed! Ready to shoot down enemy aircraft & Patrol Heli!"
-                                .to_string()
-                        }
-                        BuildingKind::AutoTurret => {
-                            "Auto-Turret armed! Rapid-fire ground defense perimeter online."
-                                .to_string()
-                        }
-                        _ => format!("Built {}.", kind.label()),
-                    };
-                    self.push_event(EventSeverity::Good, msg, Some(pos));
-                    if !is_base {
-                        self.grant_xp(PLAYER_FACTION, 20);
-                    }
+                    self.push_event(
+                        EventSeverity::Info,
+                        format!(
+                            "{} site placed! Survivor constructing ({:.0}s — defend until finished!).",
+                            kind.label(),
+                            kind.build_ticks() / TICK_RATE
+                        ),
+                        Some(pos),
+                    );
                 }
                 true
             }
@@ -1813,7 +1759,11 @@ impl SimWorld {
                 UnitOrder::LootBag(_) => "Looting".to_string(),
                 UnitOrder::Build(bid) => {
                     if let Some(b) = self.buildings.iter().find(|b| b.id == *bid) {
-                        format!("Building ({:.0}%)", b.build_progress * 100.0)
+                        format!(
+                            "Building {} ({:.0}%)",
+                            b.kind.label(),
+                            b.build_progress * 100.0
+                        )
                     } else {
                         "Building".to_string()
                     }

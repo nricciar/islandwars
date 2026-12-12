@@ -334,27 +334,27 @@ pub fn hud(props: &HudProps) -> Html {
     };
 
     let build_options: &[(BuildingKind, &str, bool)] = &[
+        (BuildingKind::Base, "100W • 7s • Needs survivor", true),
         (
-            BuildingKind::Base,
-            "100W • Needs survivor nearby (7s)",
-            true,
+            BuildingKind::SleepingBag,
+            "60W • 3s • +2 Pop & Spawn",
+            has_tc,
         ),
-        (BuildingKind::SleepingBag, "60W • +2 Pop & Respawn", has_tc),
-        (BuildingKind::WatchTower, "90W 60S • Early Lookout", has_tc),
+        (BuildingKind::WatchTower, "90W 60S • 5.5s Lookout", has_tc),
         (
             BuildingKind::AutoTurret,
-            "130M 55Sc • Ground Turret (T1)",
+            "130M 55Sc • 8s Turret (T1)",
             has_tc && wb >= 1,
         ),
         (
             BuildingKind::SamSite,
-            "40S 130M 55Sc • Anti-Air (T1)",
+            "40S 130M 55Sc • 8s AA (T1)",
             has_tc && wb >= 1,
         ),
-        (BuildingKind::WorkbenchT1, "120W 60S 40M 25Sc", has_tc),
+        (BuildingKind::WorkbenchT1, "120W 60S 40M 25Sc • 5s", has_tc),
         (
             BuildingKind::WorkbenchT2,
-            "150W 120S 140M 90Sc",
+            "150W 120S 140M 90Sc • 7s",
             has_tc && wb >= 1,
         ),
     ];

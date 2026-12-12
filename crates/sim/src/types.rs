@@ -878,6 +878,19 @@ impl BuildingKind {
         }
     }
 
+    /// Ticks (at 20 Hz) for a single survivor to construct this deployable from 0% -> 100%.
+    pub fn build_ticks(self) -> f32 {
+        match self {
+            Self::SleepingBag => 60.0,  // 3.0s
+            Self::WorkbenchT1 => 100.0, // 5.0s
+            Self::WatchTower => 110.0,  // 5.5s
+            Self::WorkbenchT2 => 140.0, // 7.0s
+            Self::Base => 140.0,        // 7.0s
+            Self::AutoTurret => 160.0,  // 8.0s
+            Self::SamSite => 160.0,     // 8.0s
+        }
+    }
+
     pub fn footprint_radius(self) -> f32 {
         match self {
             Self::Base => 3.2,

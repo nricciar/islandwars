@@ -508,7 +508,9 @@ pub fn step_economy_and_events(world: &mut SimWorld) {
             .buildings
             .iter()
             .enumerate()
-            .filter(|(_, b)| b.faction == fid && b.kind == BuildingKind::SleepingBag)
+            .filter(|(_, b)| {
+                b.faction == fid && b.kind == BuildingKind::SleepingBag && b.is_complete()
+            })
             .map(|(idx, _)| idx)
             .collect();
         let base_indices: Vec<usize> = world

@@ -156,6 +156,7 @@ fn test_vehicles_sam_site_and_patrol_heli_jackpot() {
             pos: Vec2::new(sp.x + 6.0, sp.y)
         }
     ));
+    world.complete_all_buildings();
     assert!(world.apply_command(
         PLAYER_FACTION,
         PlayerCommand::PlaceBuilding {
@@ -177,6 +178,7 @@ fn test_vehicles_sam_site_and_patrol_heli_jackpot() {
             pos: Vec2::new(sp.x, sp.y - 6.0)
         }
     ));
+    world.complete_all_buildings();
 
     // Build a Gunboat (spawns in water) and a Minicopter (flying!)
     assert!(world.apply_command(
@@ -381,6 +383,7 @@ fn test_respawn_prevents_soft_lock_and_auto_turret_vs_sam() {
             pos: Vec2::new(sp.x - 6.5, sp.y),
         }
     ));
+    world.complete_all_buildings();
     assert!(world.apply_command(
         PLAYER_FACTION,
         PlayerCommand::PlaceBuilding {
@@ -388,6 +391,7 @@ fn test_respawn_prevents_soft_lock_and_auto_turret_vs_sam() {
             pos: Vec2::new(sp.x, sp.y + 6.5),
         }
     ));
+    world.complete_all_buildings();
 
     // Remove all player units & drain resources to 0 (classic soft-lock scenario!)
     world.units.retain(|u| u.faction != PLAYER_FACTION);
@@ -557,6 +561,7 @@ fn test_per_bag_cooldown_opportunistic_spawning() {
             pos: Vec2::new(sp.x - 6.5, sp.y),
         }
     ));
+    world.complete_all_buildings();
 
     // Wipe all player units; with 2 fresh Bags + 1 fresh Base (3 off-cooldown anchors),
     // 3 survivors should spawn quickly across those 3 separate anchors and put all 3 on cooldown!
@@ -650,6 +655,7 @@ fn test_raid_block_craft_logistics_attack_move_and_fog() {
             pos: Vec2::new(sp.x + 6.5, sp.y),
         }
     ));
+    world.complete_all_buildings();
     let base_id = world
         .buildings
         .iter()
@@ -1465,5 +1471,137 @@ fn test_base_requires_nearby_builder_takes_time_and_aggros_npcs() {
             }
         ),
         "Completed Base should unlock Sleeping Bag placement!"
+    );
+}
+
+#[test]
+fn test_deployables_require_construction_and_builders_ignore_outside_bears() {
+    let mut world = SimWorld::new_with_mutator(5150, WipeMutator::Standard);
+    let sp = world.map.spawn_points[0];
+    world.faction_state_mut(PLAYER_FACTION).unwrap().resources =
+        ResourceBundle::new(600, 600, 600, 400);
+
+    // 1. Place a wild Bear 24 tiles away (outside the 22-tile build radius) while constructing starter Base:
+    // our builder must NOT drop the hammer and chase the Bear!
+    let bear_id = world.spawn_unit_of_kind(
+        WILDLIFE_FACTION,
+        UnitKind::Bear,
+        Vec2::new(sp.x + 24.0, sp.y),
+        WeaponKind::Rock,
+        UnitRole::Roamer,
+        Some("Grizzly Bear".into()),
+        None,
+    );
+    assert!(world.apply_command(
+        PLAYER_FACTION,
+        PlayerCommand::PlaceBuilding {
+            kind: BuildingKind::Base,
+            pos: sp,
+        }
+    ));
+    let base_id = world
+        .buildings
+        .iter()
+        .find(|b| b.faction == PLAYER_FACTION && b.kind == BuildingKind::Base)
+        .unwrap()
+        .id;
+
+    for _ in 0..40 {
+        world.tick();
+    }
+    let builder = world
+        .units
+        .iter()
+        .find(|u| u.faction == PLAYER_FACTION)
+        .expect("Starter builder should still be alive and building!");
+    assert_ne!(
+        builder.order,
+        UnitOrder::AttackEntity(bear_id),
+        "Builder must NOT run outside build radius to fight a wandering Bear!"
+    );
+    assert_eq!(
+        builder.order,
+        UnitOrder::Build(base_id),
+        "Builder should stay focused on finishing the Base!"
+    );
+
+    // 2. Complete Base + Workbench T1, then place an Auto-Turret:
+    // Auto-Turret starts incomplete (fragile, cannot shoot yet!) and requires survivor to build it!
+    world.complete_all_buildings();
+    assert!(world.apply_command(
+        PLAYER_FACTION,
+        PlayerCommand::PlaceBuilding {
+            kind: BuildingKind::WorkbenchT1,
+            pos: Vec2::new(sp.x - 6.5, sp.y),
+        }
+    ));
+    world.complete_all_buildings();
+
+    assert!(world.apply_command(
+        PLAYER_FACTION,
+        PlayerCommand::PlaceBuilding {
+            kind: BuildingKind::AutoTurret,
+            pos: Vec2::new(sp.x + 6.5, sp.y),
+        }
+    ));
+    let turret = world
+        .buildings
+        .iter()
+        .find(|b| b.faction == PLAYER_FACTION && b.kind == BuildingKind::AutoTurret)
+        .expect("Auto-Turret construction site should exist");
+    let turret_id = turret.id;
+    assert!(
+        !turret.is_complete() && turret.hp < turret.max_hp * 0.25,
+        "Auto-Turret must start fragile & incomplete (no instant mid-raid turret spam!)"
+    );
+
+    // Unfinished Auto-Turret MUST NOT fire at an enemy standing right next to it!
+    let target_id = world.spawn_unit(
+        RED_RAIDERS_FACTION,
+        Vec2::new(sp.x + 12.0, sp.y),
+        WeaponKind::Rock,
+        UnitRole::Idle,
+    );
+    // Freeze builder far away so turret stays incomplete while we check firing
+    world.units.iter_mut().for_each(|u| {
+        if u.faction == PLAYER_FACTION {
+            u.order = UnitOrder::MoveTo(Vec2::new(sp.x - 12.0, sp.y));
+            u.path.clear();
+        }
+    });
+    let hp_before = world.units.iter().find(|u| u.id == target_id).unwrap().hp;
+    for _ in 0..25 {
+        world.tick();
+    }
+    let hp_after = world.units.iter().find(|u| u.id == target_id).unwrap().hp;
+    assert!(
+        (hp_after - hp_before).abs() < 0.01,
+        "Unfinished Auto-Turret must NOT shoot before construction completes! before={} after={}",
+        hp_before,
+        hp_after
+    );
+
+    // Once survivor finishes hammering the Auto-Turret, it activates!
+    world.complete_all_buildings();
+    assert!(
+        world
+            .buildings
+            .iter()
+            .find(|b| b.id == turret_id)
+            .unwrap()
+            .is_complete()
+    );
+    for _ in 0..30 {
+        world.tick();
+    }
+    let hp_online = world
+        .units
+        .iter()
+        .find(|u| u.id == target_id)
+        .map(|u| u.hp)
+        .unwrap_or(0.0);
+    assert!(
+        hp_online < hp_before,
+        "Completed Auto-Turret should immediately open fire on enemy!"
     );
 }

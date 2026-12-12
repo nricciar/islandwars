@@ -372,7 +372,7 @@ pub fn step_combat_and_projectiles(world: &mut SimWorld) {
         if world.buildings[bi].attack_cd > 0 {
             world.buildings[bi].attack_cd -= 1;
         }
-        if world.buildings[bi].attack_cd > 0 {
+        if world.buildings[bi].attack_cd > 0 || !world.buildings[bi].is_complete() {
             continue;
         }
 

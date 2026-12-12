@@ -319,16 +319,14 @@ impl GameEngine {
         let ok = self
             .world
             .apply_command(PLAYER_FACTION, PlayerCommand::PlaceBuilding { kind, pos });
-        if ok && kind == BuildingKind::Base && !self.selected_units.is_empty() {
-            // Also send any selected nearby survivors to help hammer the Base up faster!
+        if ok && !self.selected_units.is_empty() {
+            // Also send any selected nearby survivors to help hammer the new deployable faster!
             if let Some(new_bid) = self
                 .world
                 .buildings
                 .iter()
                 .rev()
-                .find(|b| {
-                    b.faction == PLAYER_FACTION && b.kind == BuildingKind::Base && !b.is_complete()
-                })
+                .find(|b| b.faction == PLAYER_FACTION && b.kind == kind && !b.is_complete())
                 .map(|b| b.id)
             {
                 self.world.apply_command(
