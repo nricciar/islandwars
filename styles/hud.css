@@ -94,6 +94,7 @@ html, body {
   justify-content: space-between;
   gap: 8px;
   pointer-events: none;
+  z-index: 40;
 }
 
 .panel {
@@ -108,18 +109,18 @@ html, body {
 .res-strip {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 12px;
+  gap: 6px;
+  padding: 5px 9px;
   flex-wrap: nowrap;
 }
 
 .brand-tag {
   font-weight: 900;
-  letter-spacing: 0.08em;
-  font-size: 12px;
+  letter-spacing: 0.06em;
+  font-size: 11px;
   color: var(--rust);
   border-right: 1px solid var(--border);
-  padding-right: 10px;
+  padding-right: 8px;
   white-space: nowrap;
 }
 
@@ -136,12 +137,12 @@ html, body {
 .res-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
-  padding: 3px 7px;
+  padding: 2px 6px;
   border-radius: 5px;
   cursor: pointer;
   color: var(--text);
@@ -181,7 +182,7 @@ html, body {
 .stat-pill {
   font-family: var(--font-mono);
   font-size: 11px;
-  padding: 3px 7px;
+  padding: 2px 6px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -202,14 +203,78 @@ html, body {
 .top-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
+  gap: 4px;
+  padding: 4px 7px;
   flex-wrap: nowrap;
 }
 
 .top-actions .btn {
   white-space: nowrap;
-  padding: 5px 8px;
+  padding: 4px 7px;
+  font-size: 11px;
+}
+
+.audio-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.audio-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 215px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(10, 16, 28, 0.97);
+  border-color: rgba(45, 212, 191, 0.45);
+  z-index: 80;
+}
+
+.audio-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.audio-lbl-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.audio-pct {
+  font-family: var(--font-mono);
+  color: var(--cyan);
+}
+
+.audio-slider {
+  width: 100%;
+  accent-color: var(--cyan);
+  cursor: pointer;
+  height: 5px;
+}
+
+.audio-track-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.audio-track-name {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---- BUTTONS ---- */
@@ -260,6 +325,7 @@ html, body {
   flex-direction: column;
   gap: 8px;
   pointer-events: none;
+  z-index: 15;
 }
 
 .clan-board {

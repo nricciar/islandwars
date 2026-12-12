@@ -148,16 +148,20 @@ pub fn set_renderer_callbacks(
     let _ = func.call1(&r, &cbs);
 }
 
-pub fn toggle_audio_mute() -> bool {
-    let Some(win) = web_sys::window() else {
-        return false;
-    };
-    let Ok(audio) = Reflect::get(&win, &JsValue::from_str("IslandAudio")) else {
-        return false;
-    };
-    if audio.is_undefined() || audio.is_null() {
-        return false;
+fn audio_obj() -> Option<JsValue> {
+    let win = web_sys::window()?;
+    let a = Reflect::get(&win, &JsValue::from_str("IslandAudio")).ok()?;
+    if a.is_undefined() || a.is_null() {
+        None
+    } else {
+        Some(a)
     }
+}
+
+pub fn toggle_audio_mute() -> bool {
+    let Some(audio) = audio_obj() else {
+        return false;
+    };
     let cur = Reflect::get(&audio, &JsValue::from_str("muted"))
         .ok()
         .and_then(|v| v.as_bool())
@@ -169,4 +173,99 @@ pub fn toggle_audio_mute() -> bool {
         }
     }
     next
+}
+
+pub fn is_audio_muted() -> bool {
+    audio_obj()
+        .and_then(|a| Reflect::get(&a, &JsValue::from_str("muted")).ok())
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+pub fn get_sfx_volume() -> f32 {
+    audio_obj()
+        .and_then(|a| Reflect::get(&a, &JsValue::from_str("sfxVolume")).ok())
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .unwrap_or(0.75)
+}
+
+pub fn set_sfx_volume(vol: f32) {
+    let Some(audio) = audio_obj() else { return };
+    if let Ok(f) = Reflect::get(&audio, &JsValue::from_str("setSfxVolume")) {
+        if let Some(func) = f.dyn_ref::<Function>() {
+            let _ = func.call1(&audio, &JsValue::from_f64(vol as f64));
+        }
+    }
+}
+
+pub fn get_music_volume() -> f32 {
+    audio_obj()
+        .and_then(|a| Reflect::get(&a, &JsValue::from_str("musicVolume")).ok())
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .unwrap_or(0.50)
+}
+
+pub fn set_music_volume(vol: f32) {
+    let Some(audio) = audio_obj() else { return };
+    if let Ok(f) = Reflect::get(&audio, &JsValue::from_str("setMusicVolume")) {
+        if let Some(func) = f.dyn_ref::<Function>() {
+            let _ = func.call1(&audio, &JsValue::from_f64(vol as f64));
+        }
+    }
+}
+
+pub fn get_music_track() -> String {
+    let Some(audio) = audio_obj() else {
+        return "Rust Belt Groove".to_string();
+    };
+    if let Ok(f) = Reflect::get(&audio, &JsValue::from_str("getTrackName")) {
+        if let Some(func) = f.dyn_ref::<Function>() {
+            if let Ok(val) = func.call0(&audio) {
+                if let Some(s) = val.as_string() {
+                    return s;
+                }
+            }
+        }
+    }
+    "Rust Belt Groove".to_string()
+}
+
+pub fn next_music_track() -> String {
+    let Some(audio) = audio_obj() else {
+        return "Rust Belt Groove".to_string();
+    };
+    if let Ok(f) = Reflect::get(&audio, &JsValue::from_str("nextTrack")) {
+        if let Some(func) = f.dyn_ref::<Function>() {
+            if let Ok(val) = func.call0(&audio) {
+                if let Some(s) = val.as_string() {
+                    return s;
+                }
+            }
+        }
+    }
+    get_music_track()
+}
+
+pub fn set_music_mood(is_night: bool, is_intense: bool) {
+    let Some(audio) = audio_obj() else { return };
+    if let Ok(f) = Reflect::get(&audio, &JsValue::from_str("setMood")) {
+        if let Some(func) = f.dyn_ref::<Function>() {
+            let _ = func.call2(
+                &audio,
+                &JsValue::from_bool(is_night),
+                &JsValue::from_bool(is_intense),
+            );
+        }
+    }
+}
+
+pub fn play_ui_click() {
+    let Some(audio) = audio_obj() else { return };
+    if let Ok(f) = Reflect::get(&audio, &JsValue::from_str("click")) {
+        if let Some(func) = f.dyn_ref::<Function>() {
+            let _ = func.call0(&audio);
+        }
+    }
 }

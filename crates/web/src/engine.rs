@@ -172,8 +172,11 @@ impl GameEngine {
     }
 
     pub fn hud_snapshot(&self) -> HudSnapshot {
-        self.world
-            .build_hud_snapshot(&self.selected_units, self.selected_building)
+        let snap = self
+            .world
+            .build_hud_snapshot(&self.selected_units, self.selected_building);
+        bridge::set_music_mood(snap.is_night, snap.patrol_heli_active || snap.wipe_climax);
+        snap
     }
 
     pub fn set_mode(&mut self, mode: UiMode) {

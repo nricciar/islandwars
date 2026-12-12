@@ -4,6 +4,8 @@ use std::rc::Rc;
 use islandwars_sim::commands::PlayerCommand;
 use islandwars_sim::snapshot::HudSnapshot;
 use islandwars_sim::types::*;
+use wasm_bindgen::JsCast;
+use web_sys::HtmlInputElement;
 use yew::prelude::*;
 
 use crate::bridge;
@@ -44,6 +46,10 @@ enum DockTab {
 #[function_component(Hud)]
 pub fn hud(props: &HudProps) -> Html {
     let tab = use_state(|| DockTab::Build);
+    let audio_open = use_state(|| false);
+    let sfx_vol = use_state(|| (bridge::get_sfx_volume() * 100.0).round() as u32);
+    let music_vol = use_state(|| (bridge::get_music_volume() * 100.0).round() as u32);
+    let track_name = use_state(bridge::get_music_track);
     let snap = &props.snap;
     let res = snap.player_resources;
     let wb = snap.player_wb_tier;
@@ -83,6 +89,80 @@ pub fn hud(props: &HudProps) -> Html {
             e.hud_dirty = true;
             drop(e);
             refresh.emit(());
+        })
+    };
+
+    let on_toggle_audio_menu = {
+        let audio_open = audio_open.clone();
+        let sfx_vol = sfx_vol.clone();
+        let music_vol = music_vol.clone();
+        let track_name = track_name.clone();
+        Callback::from(move |_| {
+            let next = !*audio_open;
+            if next {
+                sfx_vol.set((bridge::get_sfx_volume() * 100.0).round() as u32);
+                music_vol.set((bridge::get_music_volume() * 100.0).round() as u32);
+                track_name.set(bridge::get_music_track());
+            }
+            audio_open.set(next);
+        })
+    };
+
+    let on_sfx_input = {
+        let sfx_vol = sfx_vol.clone();
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |e: InputEvent| {
+            if let Some(input) = e
+                .target()
+                .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+            {
+                if let Ok(pct) = input.value().parse::<u32>() {
+                    let clamped = pct.min(100);
+                    sfx_vol.set(clamped);
+                    bridge::set_sfx_volume(clamped as f32 / 100.0);
+                    bridge::play_ui_click();
+                    let muted = bridge::is_audio_muted();
+                    let mut eg = eng.borrow_mut();
+                    if eg.muted != muted {
+                        eg.muted = muted;
+                        drop(eg);
+                        refresh.emit(());
+                    }
+                }
+            }
+        })
+    };
+
+    let on_music_input = {
+        let music_vol = music_vol.clone();
+        let eng = props.engine.clone();
+        let refresh = props.on_refresh.clone();
+        Callback::from(move |e: InputEvent| {
+            if let Some(input) = e
+                .target()
+                .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+            {
+                if let Ok(pct) = input.value().parse::<u32>() {
+                    let clamped = pct.min(100);
+                    music_vol.set(clamped);
+                    bridge::set_music_volume(clamped as f32 / 100.0);
+                    let muted = bridge::is_audio_muted();
+                    let mut eg = eng.borrow_mut();
+                    if eg.muted != muted {
+                        eg.muted = muted;
+                        drop(eg);
+                        refresh.emit(());
+                    }
+                }
+            }
+        })
+    };
+
+    let on_next_track = {
+        let track_name = track_name.clone();
+        Callback::from(move |_| {
+            track_name.set(bridge::next_music_track());
         })
     };
 
@@ -401,12 +481,12 @@ pub fn hud(props: &HudProps) -> Html {
                         }
                     })}
                     <span class="stat-pill" title="Clan Population / Cap">
-                        {format!("CLAN {}/{}", snap.player_pop, snap.player_pop_cap)}
+                        {format!("👥 {}/{}", snap.player_pop, snap.player_pop_cap)}
                     </span>
-                    <span class={classes!("stat-pill", (!snap.player_upkeep_ok).then_some("warn"))} title="Upkeep per 30s">
-                        {format!("UP {}W {}S", snap.player_upkeep_wood, snap.player_upkeep_stone)}
+                    <span class={classes!("stat-pill", (!snap.player_upkeep_ok).then_some("warn"))} title="Base Upkeep per 30s">
+                        {format!("🏠 {}W {}S", snap.player_upkeep_wood, snap.player_upkeep_stone)}
                     </span>
-                    <span class="stat-pill">{format!("WB T{}", wb)}</span>
+                    <span class="stat-pill" title="Highest Workbench Tier">{format!("T{}", wb)}</span>
                     <span class="stat-pill mutator" title={snap.mutator.description()}>
                         {format!("🎲 {}", snap.mutator.label())}
                     </span>
@@ -415,9 +495,9 @@ pub fn hud(props: &HudProps) -> Html {
                     </span>
                     {if let Some(rsecs) = snap.player_respawn_secs {
                         let q_txt = if snap.player_respawn_queue > 1 {
-                            format!("🛏 RESPAWN {}s (x{})", rsecs, snap.player_respawn_queue)
+                            format!("🛏 {}s ×{}", rsecs, snap.player_respawn_queue)
                         } else {
-                            format!("🛏 RESPAWN {}s", rsecs)
+                            format!("🛏 {}s", rsecs)
                         };
                         html! {
                             <span class="stat-pill" style="border-color:var(--cyan);color:#67e8f9;" title="Dead clanmates waiting on Sleeping Bag / Base cooldowns">
@@ -427,7 +507,7 @@ pub fn hud(props: &HudProps) -> Html {
                     } else if snap.player_respawn_queue > 0 {
                         html! {
                             <span class="stat-pill" style="border-color:var(--cyan);color:#67e8f9;" title="Dead clanmates respawning at available Sleeping Bag / Base">
-                                {format!("🛏 RESPAWNING x{}", snap.player_respawn_queue)}
+                                {format!("🛏 ×{}", snap.player_respawn_queue)}
                             </span>
                         }
                     } else {
@@ -439,15 +519,23 @@ pub fn hud(props: &HudProps) -> Html {
                     <span class="stat-pill" title="Wipe XP towards next Clan Doctrine perk">
                         {format!("XP {}/{}", snap.perk_xp, snap.next_perk_xp)}
                     </span>
-                    <span class={classes!("stat-pill", snap.is_night.then_some("mutator"))} title={if snap.is_night { "Night Raid Active: -30% enemy turret range & +15% infantry ambush speed/damage!" } else { "Day/Night Cycle" }}>
-                        {if snap.is_night {
-                            format!("🌙 NIGHT {:02}:{:02} (-30% Turrets)", mins, secs)
+                    <span
+                        class={classes!("stat-pill", snap.is_night.then_some("mutator"))}
+                        title={if snap.is_night {
+                            "Night Raid Active: -30% enemy turret/tower range & +15% infantry ambush speed/damage!"
                         } else {
-                            format!("{} {:02}:{:02}", day_label, mins, secs)
+                            "Day/Night Cycle (Night gives -30% enemy turret range & +15% ambush bonus)"
+                        }}
+                    >
+                        {if snap.is_night {
+                            format!("🌙 {:02}:{:02}", mins, secs)
+                        } else {
+                            let icon = if day_label.starts_with('☀') { "☀" } else { "🌇" };
+                            format!("{} {:02}:{:02}", icon, mins, secs)
                         }}
                     </span>
                     {if snap.wipe_climax {
-                        html! { <span class="stat-pill warn">{"⚡ CLIMAX"}</span> }
+                        html! { <span class="stat-pill warn" title="Wipe Climax: Accelerated Chaos Director events!">{"⚡"}</span> }
                     } else {
                         html! {}
                     }}
@@ -459,17 +547,73 @@ pub fn hud(props: &HudProps) -> Html {
                         {if snap.difficulty == Difficulty::Brutal { "💀 Brutal" } else { "Normal" }}
                     </button>
                     <button class="btn" onclick={on_focus_tc} title="Center on Base (Space)">{"Base"}</button>
-                    <button class="btn" onclick={on_select_all}>{"All"}</button>
-                    <button class={classes!("btn", (props.speed_mult == 2).then_some("active"))} onclick={on_toggle_speed}>
+                    <button class="btn" onclick={on_select_all} title="Select All Units">{"All"}</button>
+                    <button class={classes!("btn", (props.speed_mult == 2).then_some("active"))} onclick={on_toggle_speed} title="Toggle 1x / 2x Speed">
                         {format!("{}x", props.speed_mult)}
                     </button>
-                    <button class={classes!("btn", props.paused.then_some("active"))} onclick={on_toggle_pause}>
+                    <button class={classes!("btn", props.paused.then_some("active"))} onclick={on_toggle_pause} title="Pause / Resume">
                         {if props.paused { "▶" } else { "⏸" }}
                     </button>
-                    <button class="btn" onclick={on_toggle_mute}>
-                        {if props.muted { "🔇" } else { "🔊" }}
-                    </button>
-                    <button class="btn rust" onclick={on_new_wipe.clone()} title="Roll New Island & Mutator">{"New Wipe"}</button>
+                    <div class="audio-anchor">
+                        <button
+                            class={classes!("btn", (*audio_open).then_some("active"))}
+                            onclick={on_toggle_audio_menu}
+                            title="Audio Mixer (Music & SFX Volume)"
+                        >
+                            {if props.muted || (*sfx_vol == 0 && *music_vol == 0) { "🔇" } else { "🔊" }}
+                        </button>
+                        {if *audio_open {
+                            html! {
+                                <div class="panel audio-popover">
+                                    <div class="section-title" style="margin-bottom:4px;">
+                                        <span>{"AUDIO MIXER"}</span>
+                                        <button class="btn btn-xs" onclick={on_toggle_mute}>
+                                            {if props.muted { "🔊 Unmute" } else { "🔇 Mute" }}
+                                        </button>
+                                    </div>
+                                    <div class="audio-row">
+                                        <div class="audio-lbl-row">
+                                            <span>{"🎵 Music"}</span>
+                                            <span class="audio-pct">{format!("{}%", if props.muted { 0 } else { *music_vol })}</span>
+                                        </div>
+                                        <input
+                                            type="range"
+                                            min="0"
+                                            max="100"
+                                            value={music_vol.to_string()}
+                                            oninput={on_music_input}
+                                            class="audio-slider"
+                                        />
+                                    </div>
+                                    <div class="audio-row">
+                                        <div class="audio-lbl-row">
+                                            <span>{"💥 SFX"}</span>
+                                            <span class="audio-pct">{format!("{}%", if props.muted { 0 } else { *sfx_vol })}</span>
+                                        </div>
+                                        <input
+                                            type="range"
+                                            min="0"
+                                            max="100"
+                                            value={sfx_vol.to_string()}
+                                            oninput={on_sfx_input}
+                                            class="audio-slider"
+                                        />
+                                    </div>
+                                    <div class="audio-track-row">
+                                        <span class="audio-track-name" title="Current procedural synth track">
+                                            {format!("♪ {}", *track_name)}
+                                        </span>
+                                        <button class="btn btn-xs" onclick={on_next_track} title="Next Soundtrack Track">
+                                            {"⏭"}
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        } else {
+                            html! {}
+                        }}
+                    </div>
+                    <button class="btn rust" onclick={on_new_wipe.clone()} title="Roll New Island & Mutator">{"↻ Wipe"}</button>
                 </div>
             </div>
 

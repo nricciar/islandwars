@@ -21,6 +21,8 @@ features = [
     "Element",
     "DomRect",
     "HtmlCanvasElement",
+    "HtmlInputElement",
+    "InputEvent",
     "CanvasRenderingContext2d",
     "KeyboardEvent",
     "MouseEvent",
